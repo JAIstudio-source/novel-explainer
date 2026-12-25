@@ -263,9 +263,9 @@ fun LibraryScreen(
                         },
                         onPrepareExplain = {
                             scope.launch {
-                                container.database.bookDao().setDownloadAll(book.id, true)
+                                container.database.bookDao().setDownloadAll(book.id, false)
                                 PreparationScheduler.enqueueBookPreparation(context, book.id)
-                                snackbarHostState.showSnackbar("Queued explanation + voiceover for \"${book.title}\"")
+                                snackbarHostState.showSnackbar("Queued next explanation batch for \"${book.title}\"")
                             }
                         },
                         onPrepareReadAloud = {
@@ -275,17 +275,20 @@ fun LibraryScreen(
                             }
                         },
                         onCancelWork = {
+                            scope.launch {
+                                container.database.bookDao().setDownloadAll(book.id, false)
+                            }
                             PreparationScheduler.cancelBookWork(context, book.id)
                             container.progressStore.update(
                                 BookPreparationProgress(
                                     bookId = book.id,
                                     phase = PrepPhase.PAUSED_OR_ERROR,
-                                    detail = "Generation cancelled.",
+                                    detail = "Stopped. Finished audio is saved.",
                                     isActive = false
                                 )
                             )
                             scope.launch {
-                                snackbarHostState.showSnackbar("Cancelled generation for \"${book.title}\".")
+                                snackbarHostState.showSnackbar("Stopped generation for \"${book.title}\".")
                             }
                         },
                         onDelete = {
@@ -561,7 +564,7 @@ private fun BookCard(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
                                     Text(
-                                        text = "Cancel",
+                                        text = "Stop",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = palette.danger
                                     )

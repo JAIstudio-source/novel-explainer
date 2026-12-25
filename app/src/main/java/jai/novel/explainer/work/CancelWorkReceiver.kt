@@ -19,7 +19,7 @@ class CancelWorkReceiver : BroadcastReceiver() {
                 BookPreparationProgress(
                     bookId = bookId,
                     phase = PrepPhase.PAUSED_OR_ERROR,
-                    detail = "Generation cancelled.",
+                    detail = "Stopped. All finished audio is saved.",
                     isActive = false
                 )
             )

@@ -11,10 +11,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,14 +27,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -306,7 +313,7 @@ fun ReaderScreen(
                 }
             }
         }
-        // Persist reading position automatically
+        // Persist reading position automatically (never auto-start extra background generation!)
         if (activeSegment != null && book != null) {
             container.database.readingPositionDao().upsert(
                 ReadingPositionEntity(
@@ -317,17 +324,6 @@ fun ReaderScreen(
                     updatedAt = System.currentTimeMillis()
                 )
             )
-            // Look-ahead trigger only in EXPLAIN mode
-            if (activeMode == SegmentMode.EXPLAIN) {
-                val maxExplainedPage = segments.maxOfOrNull { it.pageNumber } ?: 0
-                val remainingAhead = maxExplainedPage - activeSegment.pageNumber
-                val totalPages = book?.totalPages ?: 0
-                if (remainingAhead <= 4 && maxExplainedPage < totalPages) {
-                    val nextStart = maxExplainedPage + 1
-                    val nextEnd = (nextStart + 9).coerceAtMost(totalPages)
-                    PreparationScheduler.enqueueLookaheadOrJump(context, bookId, nextStart, nextEnd)
-                }
-            }
         }
     }
 
@@ -788,26 +784,15 @@ fun ReaderScreen(
                                         speed = settings.playbackSpeed
                                     )
                                 }
-                            } else if (activeMode == SegmentMode.READ_ALOUD) {
-                                PreparationScheduler.enqueueReadAloudVoiceover(
-                                    context = context,
-                                    bookId = bookId,
-                                    startPage = paragraph.pageNumber,
-                                    endPage = (paragraph.pageNumber + 2).coerceAtMost(book?.totalPages ?: paragraph.pageNumber)
-                                )
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Generating story audio for page ${paragraph.pageNumber}…")
-                                }
                             } else {
-                                // Move jumped page to the front of the preparation queue
-                                PreparationScheduler.enqueueLookaheadOrJump(
-                                    context = context,
-                                    bookId = bookId,
-                                    startPage = paragraph.pageNumber,
-                                    endPage = (paragraph.pageNumber + 9).coerceAtMost(book?.totalPages ?: paragraph.pageNumber)
-                                )
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("Moved page ${paragraph.pageNumber} to front of queue.")
+                                    snackbarHostState.showSnackbar(
+                                        if (activeMode == SegmentMode.READ_ALOUD) {
+                                            "Page ${paragraph.pageNumber} has no voiceover yet. Tap Play or Library → Story Audio."
+                                        } else {
+                                            "Page ${paragraph.pageNumber} has no explanation yet."
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -817,6 +802,21 @@ fun ReaderScreen(
 
                 item { Spacer(modifier = Modifier.height(56.dp)) }
                 }
+            }
+
+            // Fast vertical scroll sidebar with floating Page bubble (for 350+ page novels)
+            val totalListItems = if (activeMode == SegmentMode.EXPLAIN) segments.size else paragraphs.size
+            if (!isFullScreen && totalListItems > 8) {
+                ReaderFastScrollbar(
+                    listState = listState,
+                    totalItems = totalListItems,
+                    currentPage = currentVisiblePage,
+                    totalPages = book?.totalPages ?: 1,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(top = 54.dp, bottom = 16.dp, end = 2.dp)
+                )
             }
 
             // Floating subtle exit full-screen pill (top right when immersed)
@@ -1186,7 +1186,7 @@ private fun LiveGenerationBanner(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
                     Text(
-                        text = "Cancel",
+                        text = "Stop",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.danger
                     )
@@ -1556,5 +1556,97 @@ private fun AppearanceControls(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun ReaderFastScrollbar(
+    listState: LazyListState,
+    totalItems: Int,
+    currentPage: Int,
+    totalPages: Int,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val scope = rememberCoroutineScope()
+    var isDragging by remember { mutableStateOf(false) }
+
+    val scrollFraction by remember(totalItems) {
+        derivedStateOf {
+            if (totalItems <= 1) 0f
+            else (listState.firstVisibleItemIndex.toFloat() / (totalItems - 1).toFloat()).coerceIn(0f, 1f)
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.width(26.dp)
+    ) {
+        val trackHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val thumbHeightDp = 44.dp
+        val thumbHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { thumbHeightDp.toPx() }
+        val usableHeight = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val thumbOffsetY = (scrollFraction * usableHeight).roundToInt()
+
+        // Subtle track line
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 6.dp)
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(2.dp))
+                .background(palette.divider.copy(alpha = if (isDragging) 0.7f else 0.35f))
+        )
+
+        // Draggable thumb
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset { IntOffset(0, thumbOffsetY) }
+                .size(width = 24.dp, height = thumbHeightDp)
+                .pointerInput(totalItems, usableHeight) {
+                    detectVerticalDragGestures(
+                        onDragStart = { isDragging = true },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val currentY = (scrollFraction * usableHeight) + dragAmount
+                            val targetFraction = (currentY / usableHeight).coerceIn(0f, 1f)
+                            val targetIndex = (targetFraction * (totalItems - 1)).roundToInt()
+                                .coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+                            scope.launch { listState.scrollToItem(targetIndex) }
+                        }
+                    )
+                },
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 3.dp)
+                    .size(width = if (isDragging) 9.dp else 6.dp, height = thumbHeightDp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (isDragging) palette.accent else palette.textMuted.copy(alpha = 0.6f))
+            )
+        }
+
+        // Floating Page X / N bubble while dragging
+        if (isDragging) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.accent,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(-34, thumbOffsetY) }
+            ) {
+                Text(
+                    text = "Page $currentPage/$totalPages",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.surface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
     }
 }

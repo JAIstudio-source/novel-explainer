@@ -110,6 +110,7 @@ class SynthesizeAudioWorker(
 
         for (segment in pending) {
             if (isStopped) {
+                container.database.segmentDao().updateStatus(segment.id, SegmentStatus.TEXT_READY)
                 container.progressStore.update(
                     BookPreparationProgress(
                         bookId = bookId,
@@ -117,7 +118,7 @@ class SynthesizeAudioWorker(
                         phase = PrepPhase.PAUSED_OR_ERROR,
                         current = alreadyDone,
                         total = totalForMode,
-                        detail = "Cancelled ($alreadyDone/$totalForMode saved).",
+                        detail = "Stopped ($alreadyDone/$totalForMode saved).",
                         isActive = false
                     )
                 )
@@ -222,21 +223,7 @@ class SynthesizeAudioWorker(
             )
         )
 
-        // If downloading whole book in EXPLAIN mode, queue the next unexplained batch automatically.
-        if (mode == SegmentMode.EXPLAIN && book.downloadAll) {
-            val explainedPages = container.database.segmentDao()
-                .getExplainedPages(bookId, SegmentMode.EXPLAIN).toSet()
-            val nextPage = (1..book.totalPages).firstOrNull { it !in explainedPages }
-            if (nextPage != null) {
-                PreparationScheduler.enqueueLookaheadOrJump(
-                    context = applicationContext,
-                    bookId = bookId,
-                    startPage = nextPage,
-                    endPage = (nextPage + 9).coerceAtMost(book.totalPages)
-                )
-            }
-        }
-
+        // Never auto-start generating extra pages in the background without user action.
         return Result.success()
     }
 
@@ -327,7 +314,7 @@ class SynthesizeAudioWorker(
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(total.coerceAtLeast(1), current.coerceIn(0, total.coerceAtLeast(1)), total <= 0)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", cancelPendingIntent)
             .build()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
