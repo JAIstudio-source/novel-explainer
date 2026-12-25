@@ -100,10 +100,27 @@ interface StoryBibleDao {
     suspend fun deleteByBook(bookId: String)
 }
 
+data class BookCardStats(
+    val explainedPages: Int = 0,
+    val explainAudioPages: Int = 0,
+    val readAloudAudioPages: Int = 0,
+    val totalAudioDurationMs: Long = 0L
+)
+
 @Dao
 interface SegmentDao {
     @Query("SELECT * FROM segments WHERE bookId = :bookId AND mode = :mode ORDER BY pageNumber ASC, orderInPage ASC")
     fun observeByBook(bookId: String, mode: SegmentMode = SegmentMode.EXPLAIN): Flow<List<SegmentEntity>>
+
+    @Query(
+        "SELECT " +
+            "COUNT(DISTINCT CASE WHEN mode = 'EXPLAIN' THEN pageNumber END) AS explainedPages, " +
+            "COUNT(DISTINCT CASE WHEN mode = 'EXPLAIN' AND status = 'AUDIO_READY' AND audioPath IS NOT NULL THEN pageNumber END) AS explainAudioPages, " +
+            "COUNT(DISTINCT CASE WHEN mode = 'READ_ALOUD' AND status = 'AUDIO_READY' AND audioPath IS NOT NULL THEN pageNumber END) AS readAloudAudioPages, " +
+            "COALESCE(SUM(CASE WHEN status = 'AUDIO_READY' AND audioPath IS NOT NULL THEN audioDurationMs ELSE 0 END), 0) AS totalAudioDurationMs " +
+            "FROM segments WHERE bookId = :bookId"
+    )
+    fun observeBookCardStats(bookId: String): Flow<BookCardStats>
 
     @Query("SELECT * FROM segments WHERE bookId = :bookId AND mode = :mode ORDER BY pageNumber ASC, orderInPage ASC")
     suspend fun getAllByBook(bookId: String, mode: SegmentMode = SegmentMode.EXPLAIN): List<SegmentEntity>

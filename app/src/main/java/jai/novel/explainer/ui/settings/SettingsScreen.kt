@@ -242,7 +242,10 @@ fun SettingsScreen(
             // Voice Engine selector (natural neural only)
             item {
                 SectionCard(title = "Natural Voice Engine (No Robotic TTS)") {
-                    // Native neural speaking speed (changes voice pacing itself, not slow-mo distortion)
+                    // Native neural speaking speed (local state during drag; persist once on release)
+                    var localSynthSpeed by remember(settings.synthesisSpeed) {
+                        androidx.compose.runtime.mutableFloatStateOf(settings.synthesisSpeed)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -254,15 +257,16 @@ fun SettingsScreen(
                                 color = palette.textSecondary
                             )
                             Text(
-                                text = String.format("%.2fx", settings.synthesisSpeed),
+                                text = String.format("%.2fx", localSynthSpeed),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.accent
                             )
                         }
                         Slider(
-                            value = settings.synthesisSpeed,
-                            onValueChange = { speed ->
-                                scope.launch { container.preferences.setSynthesisSpeed(speed) }
+                            value = localSynthSpeed,
+                            onValueChange = { localSynthSpeed = it },
+                            onValueChangeFinished = {
+                                scope.launch { container.preferences.setSynthesisSpeed(localSynthSpeed) }
                             },
                             valueRange = 0.70f..1.30f,
                             steps = 11

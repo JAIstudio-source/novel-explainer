@@ -1,5 +1,6 @@
 package jai.novel.explainer.data.tts
 
+import android.os.Process
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -38,12 +39,15 @@ class SherpaLocalVoiceEngine(
     private var loadedModelId: String? = null
     private var loadedThreads: Int = -1
     private var cachedTts: OfflineTts? = null
+    private val resolvedConfigCache = mutableMapOf<String, OfflineTtsModelConfig>()
 
     override suspend fun synthesize(
         text: String,
         outputFile: File,
         voiceId: String?
     ): Result<SynthesisResult> = withContext(Dispatchers.IO) {
+        // Yield CPU smoothly to Compose UI / RenderThread so even low-end phones stay responsive
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
         runCatching {
             val cleanText = text.trim()
             require(cleanText.isNotEmpty()) { "Cannot synthesize empty text." }
@@ -126,7 +130,15 @@ class SherpaLocalVoiceEngine(
     }
 
     private fun buildKokoroModelConfig(dir: File, numThreads: Int): OfflineTtsModelConfig {
-        val allFiles = dir.walkTopDown().filter { it.isFile }.toList()
+        val cacheKey = "${dir.absolutePath}:$numThreads"
+        resolvedConfigCache[cacheKey]?.let { return it }
+
+        val topFiles = dir.listFiles().orEmpty().toList()
+        val allFiles = if (topFiles.any { it.name.endsWith(".onnx", ignoreCase = true) }) {
+            topFiles
+        } else {
+            dir.walkTopDown().filter { it.isFile }.toList()
+        }
         val onnxFile = allFiles.firstOrNull { it.name == "model.int8.onnx" }
             ?: allFiles.firstOrNull { it.name == "model.onnx" }
             ?: allFiles.firstOrNull { it.name.endsWith(".onnx", ignoreCase = true) }
@@ -135,7 +147,8 @@ class SherpaLocalVoiceEngine(
             ?: throw IllegalStateException("Missing voices.bin in ${dir.name}")
         val tokensFile = allFiles.firstOrNull { it.name == "tokens.txt" }
             ?: throw IllegalStateException("Missing tokens.txt in ${dir.name}")
-        val espeakDir = dir.walkTopDown().firstOrNull { it.isDirectory && it.name == "espeak-ng-data" }
+        val espeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }
+            ?: dir.walkTopDown().firstOrNull { it.isDirectory && it.name == "espeak-ng-data" }
         val lexiconFile = allFiles.firstOrNull { it.name.startsWith("lexicon") && it.name.endsWith(".txt") }
 
         val kokoro = OfflineTtsKokoroModelConfig(
@@ -154,7 +167,7 @@ class SherpaLocalVoiceEngine(
             numThreads = numThreads,
             debug = false,
             provider = "cpu"
-        )
+        ).also { resolvedConfigCache[cacheKey] = it }
     }
 
     private fun buildVitsModelConfig(dir: File, numThreads: Int): OfflineTtsModelConfig {

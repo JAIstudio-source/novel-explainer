@@ -18,8 +18,27 @@ object SentenceSplitter {
     )
     private val closingPunctuation = setOf('"', '\'', '”', '’', ')', ']')
 
+    // Bounded LRU cache so scrolling and playback ticks never re-parse unchanged paragraphs
+    private val cache = object : java.util.LinkedHashMap<String, List<TextSpanRange>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TextSpanRange>>?): Boolean {
+            return size > 256
+        }
+    }
+
     fun split(paragraph: String): List<TextSpanRange> {
         if (paragraph.isBlank()) return emptyList()
+        synchronized(cache) {
+            cache[paragraph]?.let { return it }
+        }
+
+        val computed = splitUncached(paragraph)
+        synchronized(cache) {
+            cache[paragraph] = computed
+        }
+        return computed
+    }
+
+    private fun splitUncached(paragraph: String): List<TextSpanRange> {
 
         val result = mutableListOf<TextSpanRange>()
         var sentenceStart = 0

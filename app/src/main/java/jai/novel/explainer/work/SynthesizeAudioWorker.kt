@@ -108,9 +108,9 @@ class SynthesizeAudioWorker(
             )
         }
 
+        var lastNotificationUpdateMs = 0L
         for (segment in pending) {
             if (isStopped) {
-                container.database.segmentDao().updateStatus(segment.id, SegmentStatus.TEXT_READY)
                 container.progressStore.update(
                     BookPreparationProgress(
                         bookId = bookId,
@@ -130,6 +130,8 @@ class SynthesizeAudioWorker(
                 continue
             }
 
+            // Track active segment in memory ONLY (skip redundant Room SYNTHESIZING write
+            // so Room stops re-emitting all 3,000+ segments twice per clip!).
             container.progressStore.update(
                 BookPreparationProgress(
                     bookId = bookId,
@@ -143,7 +145,6 @@ class SynthesizeAudioWorker(
                 )
             )
 
-            container.database.segmentDao().updateStatus(segment.id, SegmentStatus.SYNTHESIZING)
             val outputFile = File(audioDir, "${segment.id}.${engine.fileExtension}")
 
             val result = engine.synthesize(
@@ -162,16 +163,21 @@ class SynthesizeAudioWorker(
                         voiceEngineId = engine.engineId
                     )
                     alreadyDone++
-                    runCatching {
-                        setForeground(
-                            createForegroundInfo(
-                                bookId = bookId,
-                                title = "Generating $modeLabel voiceover",
-                                text = "${book.title} • $alreadyDone/$totalForMode (Page ${segment.pageNumber})",
-                                current = alreadyDone,
-                                total = totalForMode
+                    val nowMs = System.currentTimeMillis()
+                    // Throttle foreground notification IPC to at most once every 1.2s
+                    if (nowMs - lastNotificationUpdateMs >= 1_200L || alreadyDone == totalForMode) {
+                        lastNotificationUpdateMs = nowMs
+                        runCatching {
+                            setForeground(
+                                createForegroundInfo(
+                                    bookId = bookId,
+                                    title = "Generating $modeLabel voiceover",
+                                    text = "${book.title} • $alreadyDone/$totalForMode (Page ${segment.pageNumber})",
+                                    current = alreadyDone,
+                                    total = totalForMode
+                                )
                             )
-                        )
+                        }
                     }
                     container.progressStore.update(
                         BookPreparationProgress(

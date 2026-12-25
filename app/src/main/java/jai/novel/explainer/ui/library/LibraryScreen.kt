@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import jai.novel.explainer.AppContainer
 import jai.novel.explainer.core.database.AnalysisStatus
+import jai.novel.explainer.core.database.BookCardStats
 import jai.novel.explainer.core.database.BookEntity
 import jai.novel.explainer.core.database.SegmentMode
 import jai.novel.explainer.ui.theme.LocalReaderPalette
@@ -224,31 +225,19 @@ fun LibraryScreen(
                     )
                 }
                 items(books, key = { it.id }) { book ->
-                    val explainedCount by container.database.segmentDao()
-                        .observeExplainedPageCount(book.id, SegmentMode.EXPLAIN)
-                        .collectAsState(initial = 0)
-                    val audioReadyCount by container.database.segmentDao()
-                        .observeAudioReadyPageCount(book.id, SegmentMode.EXPLAIN)
-                        .collectAsState(initial = 0)
-                    val readAloudReadyCount by container.database.segmentDao()
-                        .observeAudioReadyPageCount(book.id, SegmentMode.READ_ALOUD)
-                        .collectAsState(initial = 0)
-                    val totalReadAudioMs by container.database.segmentDao()
-                        .observeTotalAudioDurationMs(book.id, SegmentMode.READ_ALOUD)
-                        .collectAsState(initial = 0L)
-                    val totalExplainAudioMs by container.database.segmentDao()
-                        .observeTotalAudioDurationMs(book.id, SegmentMode.EXPLAIN)
-                        .collectAsState(initial = 0L)
+                    val stats by container.database.segmentDao()
+                        .observeBookCardStats(book.id)
+                        .collectAsState(initial = BookCardStats())
                     val liveProgress by container.progressStore
                         .observe(book.id)
                         .collectAsState(initial = null)
 
                     BookCard(
                         book = book,
-                        explainedPages = explainedCount,
-                        audioReadyPages = audioReadyCount,
-                        readAloudReadyPages = readAloudReadyCount,
-                        totalAudioDurationMs = totalReadAudioMs + totalExplainAudioMs,
+                        explainedPages = stats.explainedPages,
+                        audioReadyPages = stats.explainAudioPages,
+                        readAloudReadyPages = stats.readAloudAudioPages,
+                        totalAudioDurationMs = stats.totalAudioDurationMs,
                         liveProgress = liveProgress,
                         onOpen = { onOpenBook(book.id) },
                         onEdit = { onEditBook(book.id) },

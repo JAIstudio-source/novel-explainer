@@ -152,6 +152,9 @@ fun ReaderScreen(
     var didRestoreBookmark by remember { mutableStateOf(false) }
     var isWaitingForNextAudio by remember { mutableStateOf(false) }
 
+    val paragraphsByIndex = remember(paragraphs) {
+        paragraphs.associateBy { it.globalIndex }
+    }
     val segmentByParagraph = remember(segments) {
         buildMap<Int, SegmentEntity> {
             for (seg in segments) {
@@ -313,7 +316,10 @@ fun ReaderScreen(
                 }
             }
         }
-        // Persist reading position automatically (never auto-start extra background generation!)
+        // Persist reading position only when segment/page changes (not on every sentence tick!)
+    }
+
+    LaunchedEffect(activeSegment?.id) {
         if (activeSegment != null && book != null) {
             container.database.readingPositionDao().upsert(
                 ReadingPositionEntity(
@@ -694,8 +700,8 @@ fun ReaderScreen(
                             runCatching { json.decodeFromString<List<Int>>(seg.paragraphIndicesJson) }
                                 .getOrDefault(emptyList())
                         }
-                        val storySnippet = remember(linkedIndices, paragraphs) {
-                            paragraphs.filter { it.globalIndex in linkedIndices }
+                        val storySnippet = remember(linkedIndices, paragraphsByIndex) {
+                            linkedIndices.mapNotNull { paragraphsByIndex[it] }
                                 .joinToString("\n\n") { "P${it.globalIndex} ${it.text}" }
                         }
                         val activeSentenceSpan = if (isSegActive) {
@@ -738,7 +744,8 @@ fun ReaderScreen(
                 } else {
                 itemsIndexed(
                     items = paragraphs,
-                    key = { _, p -> p.id }
+                    key = { _, p -> p.id },
+                    contentType = { _, _ -> "paragraph" }
                 ) { idx, paragraph ->
                     val prev = paragraphs.getOrNull(idx - 1)
                     if (prev == null || prev.chapterIndex != paragraph.chapterIndex) {
@@ -1118,13 +1125,24 @@ private fun HighlightedParagraphRow(
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = annotatedText,
-                fontFamily = fontFamily,
-                fontSize = fontSizeSp.sp,
-                lineHeight = (fontSizeSp * lineSpacingMultiplier).sp,
-                color = palette.textPrimary
-            )
+            // Fast path: skip buildAnnotatedString completely on non-active paragraphs (99% of rows!)
+            if (sentenceHighlight == null) {
+                Text(
+                    text = paragraph.text,
+                    fontFamily = fontFamily,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp * lineSpacingMultiplier).sp,
+                    color = palette.textPrimary
+                )
+            } else {
+                Text(
+                    text = annotatedText,
+                    fontFamily = fontFamily,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp * lineSpacingMultiplier).sp,
+                    color = palette.textPrimary
+                )
+            }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = if (hasExplanation) "P${paragraph.globalIndex}" else "P${paragraph.globalIndex} • tap to prepare",
@@ -1508,14 +1526,23 @@ private fun AppearanceControls(
             }
         }
 
+        // Local state during slider drag; commit to DataStore once on release (zero stutter!)
+        var localFontSize by remember(settings.fontSizeSp) {
+            androidx.compose.runtime.mutableFloatStateOf(settings.fontSizeSp)
+        }
+        var localLineSpacing by remember(settings.lineSpacingMultiplier) {
+            androidx.compose.runtime.mutableFloatStateOf(settings.lineSpacingMultiplier)
+        }
+
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Font size", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-                Text("${settings.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+                Text("${localFontSize.toInt()} sp", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
             }
             Slider(
-                value = settings.fontSizeSp,
-                onValueChange = onFontSizeChange,
+                value = localFontSize,
+                onValueChange = { localFontSize = it },
+                onValueChangeFinished = { onFontSizeChange(localFontSize) },
                 valueRange = 14f..26f
             )
         }
@@ -1523,11 +1550,12 @@ private fun AppearanceControls(
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Line spacing", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-                Text(String.format("%.2fx", settings.lineSpacingMultiplier), style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+                Text(String.format("%.2fx", localLineSpacing), style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
             }
             Slider(
-                value = settings.lineSpacingMultiplier,
-                onValueChange = onLineSpacingChange,
+                value = localLineSpacing,
+                onValueChange = { localLineSpacing = it },
+                onValueChangeFinished = { onLineSpacingChange(localLineSpacing) },
                 valueRange = 1.25f..2.0f
             )
         }
