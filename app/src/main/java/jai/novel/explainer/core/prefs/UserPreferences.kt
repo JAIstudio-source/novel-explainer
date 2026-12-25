@@ -20,6 +20,7 @@ data class ReaderSettings(
     val fontSizeSp: Float = 18.5f,
     val lineSpacingMultiplier: Float = 1.62f,
     val useSerifFont: Boolean = true,
+    val readerFontId: String = "lora",
     val playbackSpeed: Float = 1.0f,
     val synthesisSpeed: Float = 0.90f, // Native neural TTS pacing (slightly slower & clearer)
     val ttsThreads: Int = 4, // Sweet spot on 8-core Snapdragon big cores (benchmarkable 2/4/6/8)
@@ -39,6 +40,7 @@ class UserPreferences(private val context: Context) {
         val FONT_SIZE_SP = floatPreferencesKey("font_size_sp")
         val LINE_SPACING = floatPreferencesKey("line_spacing_multiplier")
         val USE_SERIF = booleanPreferencesKey("use_serif_font")
+        val READER_FONT = stringPreferencesKey("reader_font_id")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val SYNTHESIS_SPEED = floatPreferencesKey("synthesis_speed")
         val TTS_THREADS = intPreferencesKey("tts_threads")
@@ -60,6 +62,7 @@ class UserPreferences(private val context: Context) {
             fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 18.5f).coerceIn(14f, 28f),
             lineSpacingMultiplier = (prefs[Keys.LINE_SPACING] ?: 1.62f).coerceIn(1.25f, 2.1f),
             useSerifFont = prefs[Keys.USE_SERIF] ?: true,
+            readerFontId = prefs[Keys.READER_FONT] ?: "lora",
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.75f, 2.0f),
             synthesisSpeed = (prefs[Keys.SYNTHESIS_SPEED] ?: 0.90f).coerceIn(0.70f, 1.30f),
             ttsThreads = (prefs[Keys.TTS_THREADS] ?: 4).coerceIn(1, 8),
@@ -92,6 +95,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setUseSerif(serif: Boolean) {
         context.userPrefsStore.edit { it[Keys.USE_SERIF] = serif }
+    }
+
+    suspend fun setReaderFont(fontId: String) {
+        context.userPrefsStore.edit { it[Keys.READER_FONT] = fontId.trim() }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {

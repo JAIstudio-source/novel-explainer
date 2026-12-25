@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -113,7 +115,9 @@ import jai.novel.explainer.core.database.SegmentEntity
 import jai.novel.explainer.core.database.SegmentMode
 import jai.novel.explainer.core.database.SegmentStatus
 import jai.novel.explainer.core.prefs.ReaderSettings
+import jai.novel.explainer.data.tts.VoiceCatalog
 import jai.novel.explainer.ui.theme.LocalReaderPalette
+import jai.novel.explainer.ui.theme.ReaderFontChoice
 import jai.novel.explainer.ui.theme.paletteFor
 import jai.novel.explainer.work.BookPreparationProgress
 import jai.novel.explainer.work.PrepPhase
@@ -169,8 +173,41 @@ fun ReaderScreen(
     var selectedSegmentId by remember { mutableStateOf<String?>(null) }
     var explanationExpanded by remember { mutableStateOf(true) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
+    var showAudioSheet by remember { mutableStateOf(false) }
+    var sleepTimerMinutes by remember { mutableStateOf(0) }
     var autoScrollPaused by remember { mutableStateOf(false) }
     var isFullScreen by remember { mutableStateOf(false) }
+
+    // Real in-Reader sleep timer
+    LaunchedEffect(sleepTimerMinutes) {
+        if (sleepTimerMinutes > 0) {
+            kotlinx.coroutines.delay(sleepTimerMinutes * 60_000L)
+            container.playerController.pause()
+            sleepTimerMinutes = 0
+            snackbarHostState.showSnackbar("Sleep timer paused playback.")
+        }
+    }
+
+    val activeFontFamily = remember(settings.readerFontId) {
+        ReaderFontChoice.fromId(settings.readerFontId).fontFamily()
+    }
+
+    // Distinct chapter index for instant TOC drawer jumps (game-changer for 350+ page novels)
+    val chapterEntries = remember(paragraphs) {
+        paragraphs
+            .groupBy { it.chapterIndex }
+            .entries
+            .sortedBy { it.key }
+            .map { (chIdx, list) ->
+                val first = list.first()
+                Triple(
+                    chIdx,
+                    first.chapterTitle ?: "Chapter ${chIdx + 1}",
+                    Triple(first.pageNumber, paragraphs.indexOfFirst { it.id == first.id }.coerceAtLeast(0), list.size)
+                )
+            }
+    }
 
     // Hide/show Android system bars cleanly when toggling immersive full-screen mode
     val view = LocalView.current
@@ -413,10 +450,10 @@ fun ReaderScreen(
                                 tint = if (isBookmarked) palette.accent else palette.textPrimary
                             )
                         }
-                        IconButton(onClick = onEditBook) {
+                        IconButton(onClick = { showChaptersSheet = true }) {
                             Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "Edit text",
+                                imageVector = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                                contentDescription = "Chapters",
                                 tint = palette.textPrimary
                             )
                         }
@@ -720,7 +757,7 @@ fun ReaderScreen(
                             sentenceHighlight = activeSentenceSpan,
                             fontSizeSp = settings.fontSizeSp,
                             lineSpacingMultiplier = settings.lineSpacingMultiplier,
-                            fontFamily = if (settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
+                            fontFamily = activeFontFamily,
                             onLongPress = { isFullScreen = !isFullScreen },
                             onTap = {
                                 if (isFullScreen) {
@@ -771,7 +808,7 @@ fun ReaderScreen(
                         hasExplanation = linkedSegment != null,
                         fontSizeSp = settings.fontSizeSp,
                         lineSpacingMultiplier = settings.lineSpacingMultiplier,
-                        fontFamily = if (settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
+                        fontFamily = activeFontFamily,
                         onLongPress = { isFullScreen = !isFullScreen },
                         onTap = {
                             if (isFullScreen) {
@@ -896,6 +933,187 @@ fun ReaderScreen(
         }
     }
 
+    if (showChaptersSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showChaptersSheet = false },
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Chapters",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = palette.textPrimary
+                    )
+                    TextButton(onClick = {
+                        showChaptersSheet = false
+                        onEditBook()
+                    }) {
+                        Text("Edit Text", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    itemsIndexed(chapterEntries, key = { _, item -> item.first }) { _, entry ->
+                        val (_, title, meta) = entry
+                        val (startPage, firstIdx, paraCount) = meta
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    showChaptersSheet = false
+                                    autoScrollPaused = true
+                                    scope.launch {
+                                        if (activeMode == SegmentMode.READ_ALOUD) {
+                                            listState.scrollToItem(firstIdx)
+                                        } else {
+                                            val segIdx = segments.indexOfFirst { it.pageNumber >= startPage }.coerceAtLeast(0)
+                                            if (segments.isNotEmpty()) listState.scrollToItem(segIdx)
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$paraCount paragraphs",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textMuted
+                                )
+                            }
+                            Text(
+                                text = "p.$startPage",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accent
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showAudioSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAudioSheet = false },
+            containerColor = palette.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "Voice & Sleep Timer",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.textPrimary
+                )
+
+                // Sleep timer chips
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (sleepTimerMinutes > 0) "Sleep timer (stops in ${sleepTimerMinutes}m)" else "Sleep timer",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(0 to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (mins, label) ->
+                            val selected = sleepTimerMinutes == mins
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) palette.accent else palette.surfaceElevated,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        sleepTimerMinutes = mins
+                                        if (mins > 0) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Sleep timer set for $mins minutes.")
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) palette.surface else palette.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick voice picker shortcut
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Narrator voice (Kokoro)", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                    LazyColumn(modifier = Modifier.height(180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        itemsIndexed(VoiceCatalog.kokoroVoices, key = { _, v -> v.id }) { _, voice ->
+                            val selected = settings.kokoroVoiceId == voice.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) palette.accentSoft else Color.Transparent)
+                                    .clickable {
+                                        scope.launch { container.preferences.setKokoroVoice(voice.id) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${voice.displayName} (${voice.accent} • ${voice.gender})",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (selected) palette.accent else palette.textPrimary
+                                )
+                                Text(
+                                    text = voice.style,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
     if (showAppearanceSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAppearanceSheet = false },
@@ -906,7 +1124,11 @@ fun ReaderScreen(
                 onThemeChange = { mode -> scope.launch { container.preferences.setThemeMode(mode) } },
                 onFontSizeChange = { size -> scope.launch { container.preferences.setFontSize(size) } },
                 onLineSpacingChange = { mult -> scope.launch { container.preferences.setLineSpacing(mult) } },
-                onToggleSerif = { serif -> scope.launch { container.preferences.setUseSerif(serif) } }
+                onFontChoice = { choice -> scope.launch { container.preferences.setReaderFont(choice.id) } },
+                onOpenAudioSheet = {
+                    showAppearanceSheet = false
+                    showAudioSheet = true
+                }
             )
         }
     }
@@ -1481,21 +1703,34 @@ private fun AppearanceControls(
     onThemeChange: (ReaderThemeMode) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onLineSpacingChange: (Float) -> Unit,
-    onToggleSerif: (Boolean) -> Unit
+    onFontChoice: (ReaderFontChoice) -> Unit,
+    onOpenAudioSheet: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val selectedFont = ReaderFontChoice.fromId(settings.readerFontId)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 12.dp)
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = "Reading Appearance",
-            style = MaterialTheme.typography.titleMedium,
-            color = palette.textPrimary
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Appearance",
+                style = MaterialTheme.typography.headlineSmall,
+                color = palette.textPrimary
+            )
+            TextButton(onClick = onOpenAudioSheet) {
+                Icon(Icons.Outlined.Tune, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Voice & Timer", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1543,7 +1778,7 @@ private fun AppearanceControls(
         ) {
             Text(
                 text = "Rain tapped gently against the window as Julian unlocked the brass bell above the door.",
-                fontFamily = if (settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
+                fontFamily = selectedFont.fontFamily(),
                 fontSize = localFontSize.sp,
                 lineHeight = (localFontSize * localLineSpacing).sp,
                 color = palette.textPrimary,
@@ -1579,25 +1814,35 @@ private fun AppearanceControls(
             )
         }
 
+        // Premium Google Fonts picker (Lora, Merriweather, Nunito, System)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(true to "Serif", false to "Sans-serif").forEach { (isSerif, label) ->
-                val selected = settings.useSerifFont == isSerif
+            ReaderFontChoice.entries.forEach { choice ->
+                val selected = selectedFont == choice
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) palette.accentSoft else palette.surfaceElevated,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = if (selected) 1.5.dp else 0.dp,
+                        color = if (selected) palette.accent else Color.Transparent
+                    ),
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onToggleSerif(isSerif) }
+                        .clickable { onFontChoice(choice) }
                 ) {
-                    Text(
-                        text = label,
-                        fontFamily = if (isSerif) FontFamily.Serif else FontFamily.SansSerif,
-                        color = if (selected) palette.accent else palette.textPrimary,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)) {
+                        Text(
+                            text = choice.label,
+                            fontFamily = choice.fontFamily(),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (selected) palette.accent else palette.textPrimary,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
