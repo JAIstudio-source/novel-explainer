@@ -258,7 +258,30 @@ class SynthesizeAudioWorker(
             )
         )
 
-        // Never auto-start generating extra pages in the background without user action.
+        // Re-read book so tapping Stop (which sets downloadAll = false) immediately halts chaining!
+        val latestBook = container.database.bookDao().getById(bookId)
+        if (!isStopped && mode == SegmentMode.EXPLAIN && latestBook?.downloadAll == true) {
+            val explainedPages = container.database.segmentDao()
+                .getExplainedPages(bookId, SegmentMode.EXPLAIN).toSet()
+            val explainablePages = container.database.paragraphDao()
+                .getAllByBook(bookId)
+                .filter { it.isExplainable }
+                .map { it.pageNumber }
+                .distinct()
+                .sorted()
+            val nextPage = explainablePages.firstOrNull { it !in explainedPages }
+            if (nextPage != null) {
+                PreparationScheduler.enqueueLookaheadOrJump(
+                    context = applicationContext,
+                    bookId = bookId,
+                    startPage = nextPage,
+                    endPage = (nextPage + 5).coerceAtMost(latestBook.totalPages)
+                )
+            } else {
+                // Reached the real last explainable page! Clear downloadAll cleanly.
+                container.database.bookDao().setDownloadAll(bookId, false)
+            }
+        }
         return Result.success()
     }
 

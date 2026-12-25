@@ -252,9 +252,10 @@ fun LibraryScreen(
                         },
                         onPrepareExplain = {
                             scope.launch {
-                                container.database.bookDao().setDownloadAll(book.id, false)
+                                // Explicit user action: explain through the real last page (Stop pauses anytime)
+                                container.database.bookDao().setDownloadAll(book.id, true)
                                 PreparationScheduler.enqueueBookPreparation(context, book.id)
-                                snackbarHostState.showSnackbar("Queued next explanation batch for \"${book.title}\"")
+                                snackbarHostState.showSnackbar("Explaining \"${book.title}\" through last page (tap Stop anytime)")
                             }
                         },
                         onPrepareReadAloud = {
