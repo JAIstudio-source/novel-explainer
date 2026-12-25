@@ -50,7 +50,7 @@ object PreparationScheduler {
             .build()
 
         WorkManager.getInstance(context)
-            .beginUniqueWork("prep_$bookId", ExistingWorkPolicy.KEEP, analyzeReq)
+            .beginUniqueWork("prep_$bookId", ExistingWorkPolicy.REPLACE, analyzeReq)
             .then(explainReq)
             .then(ttsReq)
             .enqueue()
