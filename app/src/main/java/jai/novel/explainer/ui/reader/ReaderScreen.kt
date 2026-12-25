@@ -1,0 +1,1560 @@
+package jai.novel.explainer.ui.reader
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Forward5
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Replay5
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import jai.novel.explainer.AppContainer
+import jai.novel.explainer.core.database.ParagraphEntity
+import jai.novel.explainer.core.database.ReaderThemeMode
+import jai.novel.explainer.core.database.ReadingPositionEntity
+import jai.novel.explainer.core.database.SegmentEntity
+import jai.novel.explainer.core.database.SegmentMode
+import jai.novel.explainer.core.database.SegmentStatus
+import jai.novel.explainer.core.prefs.ReaderSettings
+import jai.novel.explainer.ui.theme.LocalReaderPalette
+import jai.novel.explainer.ui.theme.paletteFor
+import jai.novel.explainer.work.BookPreparationProgress
+import jai.novel.explainer.work.PrepPhase
+import jai.novel.explainer.work.PreparationScheduler
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReaderScreen(
+    bookId: String,
+    container: AppContainer,
+    onBack: () -> Unit,
+    onEditBook: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val json = remember { Json { ignoreUnknownKeys = true } }
+
+    // Default to Read Aloud (Story mode) and keep it first
+    var activeMode by remember { mutableStateOf(SegmentMode.READ_ALOUD) }
+    val book by container.database.bookDao().observeById(bookId).collectAsState(initial = null)
+    val paragraphs by container.database.paragraphDao().observeByBook(bookId).collectAsState(initial = emptyList())
+    val segments by container.database.segmentDao().observeByBook(bookId, activeMode).collectAsState(initial = emptyList())
+    val totalModeAudioMs by container.database.segmentDao()
+        .observeTotalAudioDurationMs(bookId, activeMode)
+        .collectAsState(initial = 0L)
+    val savedPosition by container.database.readingPositionDao().observe(bookId).collectAsState(initial = null)
+    val settings by container.preferences.settingsFlow.collectAsState(initial = ReaderSettings())
+    val playback by container.playerController.state.collectAsState()
+    val liveProgress by container.progressStore.observe(bookId).collectAsState(initial = null)
+
+    var didRestoreBookmark by remember { mutableStateOf(false) }
+    var isWaitingForNextAudio by remember { mutableStateOf(false) }
+
+    val segmentByParagraph = remember(segments) {
+        buildMap<Int, SegmentEntity> {
+            for (seg in segments) {
+                val indices = runCatching {
+                    json.decodeFromString<List<Int>>(seg.paragraphIndicesJson)
+                }.getOrDefault(emptyList())
+                for (i in indices) put(i, seg)
+            }
+        }
+    }
+
+    var selectedSegmentId by remember { mutableStateOf<String?>(null) }
+    var explanationExpanded by remember { mutableStateOf(true) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
+    var autoScrollPaused by remember { mutableStateOf(false) }
+    var isFullScreen by remember { mutableStateOf(false) }
+
+    // Hide/show Android system bars cleanly when toggling immersive full-screen mode
+    val view = LocalView.current
+    DisposableEffect(isFullScreen) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (isFullScreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    val activeSegment = remember(playback.activeSegmentId, selectedSegmentId, segments) {
+        segments.firstOrNull { it.id == playback.activeSegmentId }
+            ?: segments.firstOrNull { it.id == selectedSegmentId }
+            ?: segments.firstOrNull()
+    }
+
+    val activeParagraphIndices = remember(activeSegment) {
+        activeSegment?.let { seg ->
+            runCatching { json.decodeFromString<List<Int>>(seg.paragraphIndicesJson) }
+                .getOrDefault(emptyList())
+                .toSet()
+        } ?: emptySet()
+    }
+
+    val listState = rememberLazyListState()
+
+    // Restore exact saved reading & voice position once when opening the book
+    LaunchedEffect(savedPosition?.currentSegmentId, savedPosition?.currentPage, paragraphs.size) {
+        if (!didRestoreBookmark && savedPosition != null && paragraphs.isNotEmpty()) {
+            val pos = savedPosition!!
+            if (!pos.currentSegmentId.isNullOrBlank()) {
+                selectedSegmentId = pos.currentSegmentId
+            }
+            val targetPageIdx = paragraphs.indexOfFirst { it.pageNumber >= pos.currentPage }
+            if (targetPageIdx >= 0) {
+                listState.scrollToItem(targetPageIdx)
+            }
+            didRestoreBookmark = true
+        }
+    }
+
+    // Live queue appending & auto-resume: as soon as newly generated audio files arrive in Room,
+    // append them directly to ExoPlayer. If playback ended waiting for the next paragraph,
+    // resume automatically without requiring the user to tap Play again!
+    val readySegments = remember(segments) {
+        segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
+    }
+    LaunchedEffect(readySegments.size, activeMode, book?.title) {
+        if (readySegments.isNotEmpty() && (playback.isPlaying || playback.activeSegmentId != null || isWaitingForNextAudio)) {
+            val shouldResume = isWaitingForNextAudio || playback.ended
+            container.playerController.appendNewSegmentsAndAutoResume(
+                bookTitle = book?.title ?: "Novel",
+                readySegments = readySegments,
+                waitingToContinue = shouldResume
+            )
+            if (shouldResume) isWaitingForNextAudio = false
+        }
+    }
+    LaunchedEffect(playback.ended, readySegments.size, segments.size) {
+        if (playback.ended && readySegments.size < segments.size) {
+            isWaitingForNextAudio = true
+        }
+    }
+
+    // Periodically save exact audio timestamp so reopening resumes right where you stopped
+    LaunchedEffect(playback.isPlaying, playback.activeSegmentId) {
+        if (playback.activeSegmentId != null && activeSegment != null) {
+            container.database.readingPositionDao().upsert(
+                ReadingPositionEntity(
+                    bookId = bookId,
+                    currentPage = activeSegment.pageNumber,
+                    currentSegmentId = activeSegment.id,
+                    audioPositionMs = playback.positionMs,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    // Only pause auto-scroll when the USER physically drags — never when auto-scroll itself moves!
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                autoScrollPaused = true
+            }
+        }
+    }
+
+    // Fixed auto-scroll: check the BOTTOM of the active paragraph (offset + size > 70% viewport)
+    // and anchor it smoothly at the top or 2nd-from-top so upcoming text is always visible!
+    val activeSentenceIdx by remember(activeSegment?.id, playback.positionMs, playback.durationMs) {
+        derivedStateOf {
+            val text = if (activeMode == SegmentMode.EXPLAIN) {
+                activeSegment?.explanation
+            } else {
+                paragraphs.firstOrNull { it.globalIndex in activeParagraphIndices }?.text
+            } ?: return@derivedStateOf -1
+            val span = SentenceSplitter.activeSentenceAt(text, playback.positionMs, playback.durationMs)
+            span?.start ?: -1
+        }
+    }
+
+    // Top-anchored auto-scroll: always brings the active paragraph or explanation card cleanly
+    // to the TOP (1st visible position) whenever its top edge drops below 25% of the viewport
+    // or scrolls out above 0. Never leaves active text stranded at the bottom of the screen!
+    LaunchedEffect(activeSegment?.id, activeSentenceIdx, paragraphs.size, segments.size, activeMode) {
+        if (!autoScrollPaused && activeSegment != null) {
+            if (activeMode == SegmentMode.EXPLAIN && segments.isNotEmpty()) {
+                val targetIndex = segments.indexOfFirst { it.id == activeSegment.id }
+                if (targetIndex >= 0) {
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    val targetVisible = visible.firstOrNull { it.index == targetIndex }
+                    val viewportHeight = (listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset)
+                    val needsScroll = targetVisible == null ||
+                        targetVisible.offset < 0 ||
+                        targetVisible.offset > (viewportHeight * 0.25f)
+                    if (needsScroll) {
+                        listState.animateScrollToItem(index = targetIndex, scrollOffset = -24)
+                    }
+                }
+            } else if (activeParagraphIndices.isNotEmpty() && paragraphs.isNotEmpty()) {
+                val targetIndex = paragraphs.indexOfFirst { it.globalIndex in activeParagraphIndices }
+                if (targetIndex >= 0) {
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    val targetVisible = visible.firstOrNull { it.index == targetIndex }
+                    val viewportHeight = (listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset)
+                    val needsScroll = targetVisible == null ||
+                        targetVisible.offset < 0 ||
+                        targetVisible.offset > (viewportHeight * 0.25f)
+                    if (needsScroll) {
+                        listState.animateScrollToItem(index = targetIndex, scrollOffset = -24)
+                    }
+                }
+            }
+        }
+        // Persist reading position automatically
+        if (activeSegment != null && book != null) {
+            container.database.readingPositionDao().upsert(
+                ReadingPositionEntity(
+                    bookId = bookId,
+                    currentPage = activeSegment.pageNumber,
+                    currentSegmentId = activeSegment.id,
+                    audioPositionMs = playback.positionMs,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            // Look-ahead trigger only in EXPLAIN mode
+            if (activeMode == SegmentMode.EXPLAIN) {
+                val maxExplainedPage = segments.maxOfOrNull { it.pageNumber } ?: 0
+                val remainingAhead = maxExplainedPage - activeSegment.pageNumber
+                val totalPages = book?.totalPages ?: 0
+                if (remainingAhead <= 4 && maxExplainedPage < totalPages) {
+                    val nextStart = maxExplainedPage + 1
+                    val nextEnd = (nextStart + 9).coerceAtMost(totalPages)
+                    PreparationScheduler.enqueueLookaheadOrJump(context, bookId, nextStart, nextEnd)
+                }
+            }
+        }
+    }
+
+    val currentVisiblePage by remember {
+        derivedStateOf {
+            val first = listState.firstVisibleItemIndex
+            paragraphs.getOrNull(first)?.pageNumber ?: activeSegment?.pageNumber ?: 1
+        }
+    }
+
+    // Only show "Back to voice" when audio is actually PLAYING and user dragged away
+    val showBackToVoicePill = playback.isPlaying && autoScrollPaused && activeParagraphIndices.isNotEmpty()
+
+    Scaffold(
+        containerColor = palette.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            AnimatedVisibility(
+                visible = !isFullScreen,
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = palette.background,
+                        titleContentColor = palette.textPrimary
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back",
+                                tint = palette.textPrimary
+                            )
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = book?.title ?: "Reader",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = palette.textPrimary
+                            )
+                            val audioLabel = if (totalModeAudioMs > 0L) {
+                                val totalSec = totalModeAudioMs / 1000L
+                                val h = totalSec / 3600L
+                                val m = (totalSec % 3600L) / 60L
+                                val s = totalSec % 60L
+                                " • " + if (h > 0L) "${h}h ${m}m" else if (m > 0L) "${m}m ${s}s" else "${s}s"
+                            } else ""
+                            Text(
+                                text = "Page $currentVisiblePage of ${book?.totalPages ?: 1}$audioLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textMuted
+                            )
+                        }
+                    },
+                    actions = {
+                        val isBookmarked = savedPosition?.currentPage == currentVisiblePage && savedPosition != null
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    container.database.readingPositionDao().upsert(
+                                        ReadingPositionEntity(
+                                            bookId = bookId,
+                                            currentPage = currentVisiblePage,
+                                            currentSegmentId = activeSegment?.id,
+                                            audioPositionMs = playback.positionMs,
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                    snackbarHostState.showSnackbar("Bookmarked page $currentVisiblePage & voice position.")
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                                contentDescription = "Bookmark position",
+                                tint = if (isBookmarked) palette.accent else palette.textPrimary
+                            )
+                        }
+                        IconButton(onClick = onEditBook) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit text",
+                                tint = palette.textPrimary
+                            )
+                        }
+                        IconButton(onClick = { isFullScreen = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Fullscreen,
+                                contentDescription = "Full screen",
+                                tint = palette.textPrimary
+                            )
+                        }
+                        IconButton(onClick = { showAppearanceSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.TextFields,
+                                contentDescription = "Appearance",
+                                tint = palette.textPrimary
+                            )
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            AnimatedVisibility(
+                visible = !isFullScreen,
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surface)
+                    .navigationBarsPadding()
+            ) {
+                // Live background generation progress banner with Cancel button
+                if (liveProgress != null && liveProgress!!.phase != PrepPhase.IDLE) {
+                    LiveGenerationBanner(
+                        progress = liveProgress!!,
+                        onCancel = {
+                            PreparationScheduler.cancelBookWork(context, bookId)
+                            container.progressStore.update(
+                                BookPreparationProgress(
+                                    bookId = bookId,
+                                    mode = activeMode,
+                                    phase = PrepPhase.PAUSED_OR_ERROR,
+                                    current = liveProgress!!.current,
+                                    total = liveProgress!!.total,
+                                    detail = "Generation cancelled.",
+                                    isActive = false
+                                )
+                            )
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Cancelled background generation.")
+                            }
+                        },
+                        onDismiss = { container.progressStore.clear(bookId) }
+                    )
+                }
+
+                HorizontalDivider(color = palette.divider)
+
+                // Collapsible preview panel only in Read Aloud mode (Explain mode has its own dedicated feed/empty state)
+                if (activeMode == SegmentMode.READ_ALOUD) {
+                    ExplanationPanel(
+                        mode = activeMode,
+                        expanded = explanationExpanded,
+                        onToggle = { explanationExpanded = !explanationExpanded },
+                        activeSegment = activeSegment,
+                        onPrepareBook = {
+                            if (activeMode == SegmentMode.READ_ALOUD) {
+                                PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Generating full-story voiceover (0 Gemini quota)…")
+                                }
+                            } else {
+                                PreparationScheduler.enqueueBookPreparation(context, bookId)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Started Story Bible & explanation prep.")
+                                }
+                            }
+                        },
+                        onOpenSettings = onOpenSettings
+                    )
+                }
+
+                HorizontalDivider(color = palette.divider)
+
+                // Slim persistent player bar with -5s/+5s and pitch-preserving speaking speed
+                SlimPlayerBar(
+                    isPlaying = playback.isPlaying,
+                    hasAudio = segments.any { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() },
+                    speed = playback.speed,
+                    progress = if (playback.durationMs > 0L) {
+                        playback.positionMs.toFloat() / playback.durationMs
+                    } else 0f,
+                    onRewind5s = { container.playerController.seekBy(-5_000L) },
+                    onForward5s = { container.playerController.seekBy(5_000L) },
+                    onPrevious = {
+                        if (!playback.isPlaying && activeSegment != null) {
+                            val idx = segments.indexOfFirst { it.id == activeSegment.id }
+                            if (idx > 0) selectedSegmentId = segments[idx - 1].id
+                            autoScrollPaused = false
+                        } else {
+                            container.playerController.previous()
+                        }
+                    },
+                    onPlayPause = {
+                        val readySegments = segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
+                        if (readySegments.isEmpty()) {
+                            if (activeMode == SegmentMode.READ_ALOUD) {
+                                PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Generating full-story voiceover first (0 Gemini quota)…")
+                                }
+                            } else {
+                                PreparationScheduler.enqueueBookPreparation(context, bookId)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Preparing explanations & voice audio first…")
+                                }
+                            }
+                        } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
+                            val resumeMs = if (savedPosition?.currentSegmentId == activeSegment?.id) {
+                                savedPosition?.audioPositionMs ?: 0L
+                            } else 0L
+                            container.playerController.loadQueueAndPlay(
+                                bookTitle = book?.title ?: "Novel",
+                                segments = readySegments,
+                                startSegmentId = activeSegment?.id,
+                                speed = settings.playbackSpeed,
+                                startPositionMs = resumeMs
+                            )
+                        } else {
+                            container.playerController.togglePlayPause()
+                        }
+                    },
+                    onNext = {
+                        if (!playback.isPlaying && activeSegment != null) {
+                            val idx = segments.indexOfFirst { it.id == activeSegment.id }
+                            if (idx in 0 until segments.lastIndex) selectedSegmentId = segments[idx + 1].id
+                            autoScrollPaused = false
+                        } else {
+                            container.playerController.next()
+                        }
+                    },
+                    onSelectSpeed = { newSpeed ->
+                        container.playerController.setSpeed(newSpeed)
+                        scope.launch { container.preferences.setPlaybackSpeed(newSpeed) }
+                    }
+                )
+            }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Sleek Explain | Read Aloud mode toggle (hidden in full-screen reading)
+                AnimatedVisibility(
+                    visible = !isFullScreen,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surfaceElevated)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        SegmentMode.READ_ALOUD to "Read Aloud",
+                        SegmentMode.EXPLAIN to "Explain"
+                    ).forEach { (mode, label) ->
+                        val selected = activeMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (selected) palette.surface else Color.Transparent,
+                            shadowElevation = if (selected) 1.dp else 0.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    if (activeMode != mode) {
+                                        container.playerController.clearAndStop()
+                                        activeMode = mode
+                                        selectedSegmentId = null
+                                        autoScrollPaused = false
+                                    }
+                                }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) palette.accent else palette.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                if (activeMode == SegmentMode.EXPLAIN && segments.isEmpty()) {
+                    // Clean empty state when no explanations have been generated yet
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 36.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = "No explanations yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = "Tap below to build the Story Bible and generate spoiler-free explanations for this book. Read Aloud is always available on the first tab.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textSecondary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Button(
+                                    onClick = {
+                                        PreparationScheduler.enqueueBookPreparation(context, bookId)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Started building Story Bible & explanations…")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.surface
+                                    )
+                                ) {
+                                    Text("Generate Explanations")
+                                }
+                            }
+                        }
+                    }
+                } else if (activeMode == SegmentMode.EXPLAIN) {
+                    // Dedicated Explanation Feed: shows the COMPLETE explanation separately from the story,
+                    // with sentence-level highlighting and optional "View story" peek per card.
+                    itemsIndexed(
+                        items = segments,
+                        key = { _, seg -> seg.id }
+                    ) { idx, seg ->
+                        val prev = segments.getOrNull(idx - 1)
+                        if (prev == null || prev.pageNumber != seg.pageNumber) {
+                            PageBreakDivider(pageNumber = seg.pageNumber)
+                        }
+                        val isSegActive = activeSegment?.id == seg.id
+                        val linkedIndices = remember(seg.paragraphIndicesJson) {
+                            runCatching { json.decodeFromString<List<Int>>(seg.paragraphIndicesJson) }
+                                .getOrDefault(emptyList())
+                        }
+                        val storySnippet = remember(linkedIndices, paragraphs) {
+                            paragraphs.filter { it.globalIndex in linkedIndices }
+                                .joinToString("\n\n") { "P${it.globalIndex} ${it.text}" }
+                        }
+                        val activeSentenceSpan = if (isSegActive) {
+                            SentenceSplitter.activeSentenceAt(
+                                paragraph = seg.explanation,
+                                positionMs = playback.positionMs,
+                                durationMs = playback.durationMs
+                            )
+                        } else null
+
+                        ExplanationFeedCard(
+                            segment = seg,
+                            paragraphIndices = linkedIndices,
+                            storyText = storySnippet,
+                            isActive = isSegActive,
+                            sentenceHighlight = activeSentenceSpan,
+                            fontSizeSp = settings.fontSizeSp,
+                            lineSpacingMultiplier = settings.lineSpacingMultiplier,
+                            fontFamily = if (settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
+                            onLongPress = { isFullScreen = !isFullScreen },
+                            onTap = {
+                                if (isFullScreen) {
+                                    isFullScreen = false
+                                    return@ExplanationFeedCard
+                                }
+                                selectedSegmentId = seg.id
+                                autoScrollPaused = false
+                                val jumped = container.playerController.jumpToSegment(seg.id)
+                                if (!jumped && seg.status == SegmentStatus.AUDIO_READY) {
+                                    container.playerController.loadQueueAndPlay(
+                                        bookTitle = book?.title ?: "Novel",
+                                        segments = segments,
+                                        startSegmentId = seg.id,
+                                        speed = settings.playbackSpeed
+                                    )
+                                }
+                            }
+                        )
+                    }
+                } else {
+                itemsIndexed(
+                    items = paragraphs,
+                    key = { _, p -> p.id }
+                ) { idx, paragraph ->
+                    val prev = paragraphs.getOrNull(idx - 1)
+                    if (prev == null || prev.chapterIndex != paragraph.chapterIndex) {
+                        ChapterHeading(title = paragraph.chapterTitle ?: "Chapter ${paragraph.chapterIndex + 1}")
+                    } else if (prev.pageNumber != paragraph.pageNumber) {
+                        PageBreakDivider(pageNumber = paragraph.pageNumber)
+                    }
+
+                    val isActive = paragraph.globalIndex in activeParagraphIndices
+                    val linkedSegment = segmentByParagraph[paragraph.globalIndex]
+                    val activeSentenceSpan = if (activeMode == SegmentMode.READ_ALOUD && isActive) {
+                        SentenceSplitter.activeSentenceAt(
+                            paragraph = paragraph.text,
+                            positionMs = playback.positionMs,
+                            durationMs = playback.durationMs
+                        )
+                    } else null
+
+                    HighlightedParagraphRow(
+                        paragraph = paragraph,
+                        isHighlighted = isActive && activeMode == SegmentMode.EXPLAIN,
+                        sentenceHighlight = activeSentenceSpan,
+                        hasExplanation = linkedSegment != null,
+                        fontSizeSp = settings.fontSizeSp,
+                        lineSpacingMultiplier = settings.lineSpacingMultiplier,
+                        fontFamily = if (settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
+                        onLongPress = { isFullScreen = !isFullScreen },
+                        onTap = {
+                            if (isFullScreen) {
+                                isFullScreen = false
+                                return@HighlightedParagraphRow
+                            }
+                            if (linkedSegment != null) {
+                                selectedSegmentId = linkedSegment.id
+                                autoScrollPaused = false
+                                explanationExpanded = true
+                                val jumped = container.playerController.jumpToSegment(linkedSegment.id)
+                                if (!jumped && linkedSegment.status == SegmentStatus.AUDIO_READY) {
+                                    container.playerController.loadQueueAndPlay(
+                                        bookTitle = book?.title ?: "Novel",
+                                        segments = segments,
+                                        startSegmentId = linkedSegment.id,
+                                        speed = settings.playbackSpeed
+                                    )
+                                }
+                            } else if (activeMode == SegmentMode.READ_ALOUD) {
+                                PreparationScheduler.enqueueReadAloudVoiceover(
+                                    context = context,
+                                    bookId = bookId,
+                                    startPage = paragraph.pageNumber,
+                                    endPage = (paragraph.pageNumber + 2).coerceAtMost(book?.totalPages ?: paragraph.pageNumber)
+                                )
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Generating story audio for page ${paragraph.pageNumber}…")
+                                }
+                            } else {
+                                // Move jumped page to the front of the preparation queue
+                                PreparationScheduler.enqueueLookaheadOrJump(
+                                    context = context,
+                                    bookId = bookId,
+                                    startPage = paragraph.pageNumber,
+                                    endPage = (paragraph.pageNumber + 9).coerceAtMost(book?.totalPages ?: paragraph.pageNumber)
+                                )
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Moved page ${paragraph.pageNumber} to front of queue.")
+                                }
+                            }
+                        }
+                    )
+                }
+                }
+
+                item { Spacer(modifier = Modifier.height(56.dp)) }
+                }
+            }
+
+            // Floating subtle exit full-screen pill (top right when immersed)
+            AnimatedVisibility(
+                visible = isFullScreen,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 16.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = palette.surface.copy(alpha = 0.72f),
+                    modifier = Modifier.clickable { isFullScreen = false }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FullscreenExit,
+                        contentDescription = "Exit full screen",
+                        tint = palette.textSecondary,
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .size(18.dp)
+                    )
+                }
+            }
+
+            // Floating "Back to voice" pill when user scrolled manually away from active paragraph
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showBackToVoicePill,
+                enter = fadeIn(tween(180)) + expandVertically(),
+                exit = fadeOut(tween(150)) + shrinkVertically(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 14.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = palette.accent,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.clickable {
+                        autoScrollPaused = false
+                        scope.launch {
+                            val targetIndex = paragraphs.indexOfFirst { it.globalIndex in activeParagraphIndices }
+                            if (targetIndex >= 0) {
+                                listState.animateScrollToItem((targetIndex - 1).coerceAtLeast(0))
+                            }
+                        }
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = palette.surface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Back to voice",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.surface
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAppearanceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAppearanceSheet = false },
+            containerColor = palette.surface
+        ) {
+            AppearanceControls(
+                settings = settings,
+                onThemeChange = { mode -> scope.launch { container.preferences.setThemeMode(mode) } },
+                onFontSizeChange = { size -> scope.launch { container.preferences.setFontSize(size) } },
+                onLineSpacingChange = { mult -> scope.launch { container.preferences.setLineSpacing(mult) } },
+                onToggleSerif = { serif -> scope.launch { container.preferences.setUseSerif(serif) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChapterHeading(title: String) {
+    val palette = LocalReaderPalette.current
+    Column(modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)) {
+        Text(
+            text = title,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
+            color = palette.textPrimary
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        HorizontalDivider(modifier = Modifier.width(48.dp), thickness = 2.dp, color = palette.accent)
+    }
+}
+
+@Composable
+private fun PageBreakDivider(pageNumber: Int) {
+    val palette = LocalReaderPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), color = palette.divider)
+        Text(
+            text = "PAGE $pageNumber",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.textMuted
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f), color = palette.divider)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ExplanationFeedCard(
+    segment: SegmentEntity,
+    paragraphIndices: List<Int>,
+    storyText: String,
+    isActive: Boolean,
+    sentenceHighlight: TextSpanRange?,
+    fontSizeSp: Float,
+    lineSpacingMultiplier: Float,
+    fontFamily: FontFamily,
+    onLongPress: () -> Unit,
+    onTap: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    var showStoryPeek by remember { mutableStateOf(false) }
+
+    val borderColor by animateColorAsState(
+        targetValue = if (isActive) palette.accent else palette.divider,
+        animationSpec = tween(250),
+        label = "explainCardBorder"
+    )
+    val annotatedExplanation = remember(segment.explanation, sentenceHighlight, palette.highlightFill, palette.textPrimary) {
+        buildAnnotatedString {
+            append(segment.explanation)
+            if (sentenceHighlight != null) {
+                val safeStart = sentenceHighlight.start.coerceIn(0, segment.explanation.length)
+                val safeEnd = sentenceHighlight.end.coerceIn(safeStart, segment.explanation.length)
+                addStyle(
+                    style = SpanStyle(
+                        background = palette.highlightFill,
+                        color = palette.textPrimary,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    start = safeStart,
+                    end = safeEnd
+                )
+            }
+        }
+    }
+
+    val rangeLabel = when {
+        paragraphIndices.isEmpty() -> "Page ${segment.pageNumber}"
+        paragraphIndices.size == 1 -> "Page ${segment.pageNumber} • P${paragraphIndices.first()}"
+        else -> "Page ${segment.pageNumber} • P${paragraphIndices.first()}–${paragraphIndices.last()}"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isActive) palette.surface else palette.surface.copy(alpha = 0.78f),
+        border = androidx.compose.foundation.BorderStroke(if (isActive) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onTap,
+                onLongClick = onLongPress
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = rangeLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isActive) palette.accent else palette.textMuted
+                )
+                if (storyText.isNotBlank()) {
+                    Text(
+                        text = if (showStoryPeek) "Hide story" else "View story",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.accent,
+                        modifier = Modifier.clickable { showStoryPeek = !showStoryPeek }
+                    )
+                }
+            }
+
+            // Full, untruncated explanation text with sentence-level highlight when speaking
+            Text(
+                text = annotatedExplanation,
+                fontFamily = fontFamily,
+                fontSize = fontSizeSp.sp,
+                lineHeight = (fontSizeSp * lineSpacingMultiplier).sp,
+                color = palette.textPrimary
+            )
+
+            AnimatedVisibility(visible = showStoryPeek) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = storyText,
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HighlightedParagraphRow(
+    paragraph: ParagraphEntity,
+    isHighlighted: Boolean,
+    sentenceHighlight: TextSpanRange?,
+    hasExplanation: Boolean,
+    fontSizeSp: Float,
+    lineSpacingMultiplier: Float,
+    fontFamily: FontFamily,
+    onLongPress: () -> Unit,
+    onTap: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val bgColor by animateColorAsState(
+        targetValue = if (isHighlighted) palette.highlightFill else Color.Transparent,
+        animationSpec = tween(durationMillis = 320),
+        label = "paragraphHighlightBg"
+    )
+    val barColor by animateColorAsState(
+        targetValue = if (isHighlighted || sentenceHighlight != null) palette.highlightBar else Color.Transparent,
+        animationSpec = tween(durationMillis = 280),
+        label = "paragraphHighlightBar"
+    )
+
+    val annotatedText = remember(paragraph.text, sentenceHighlight, palette.highlightFill, palette.textPrimary) {
+        buildAnnotatedString {
+            append(paragraph.text)
+            if (sentenceHighlight != null) {
+                val safeStart = sentenceHighlight.start.coerceIn(0, paragraph.text.length)
+                val safeEnd = sentenceHighlight.end.coerceIn(safeStart, paragraph.text.length)
+                addStyle(
+                    style = SpanStyle(
+                        background = palette.highlightFill,
+                        color = palette.textPrimary,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    start = safeStart,
+                    end = safeEnd
+                )
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap,
+                onLongClick = onLongPress
+            )
+            .padding(end = 10.dp, top = 6.dp, bottom = 6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.5.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(2.dp))
+                .background(barColor)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = annotatedText,
+                fontFamily = fontFamily,
+                fontSize = fontSizeSp.sp,
+                lineHeight = (fontSizeSp * lineSpacingMultiplier).sp,
+                color = palette.textPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = if (hasExplanation) "P${paragraph.globalIndex}" else "P${paragraph.globalIndex} • tap to prepare",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isHighlighted || sentenceHighlight != null) palette.highlightBar else palette.textMuted.copy(alpha = 0.65f),
+                fontSize = 10.5.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveGenerationBanner(
+    progress: BookPreparationProgress,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val accentColor = when (progress.phase) {
+        PrepPhase.COMPLETED -> palette.success
+        PrepPhase.PAUSED_OR_ERROR -> palette.danger
+        else -> palette.accent
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surfaceElevated)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (progress.isActive) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = accentColor
+                    )
+                }
+                Text(
+                    text = progress.detail,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = accentColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (progress.isActive) {
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "Cancel",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.danger
+                    )
+                }
+            } else {
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("Hide", style = MaterialTheme.typography.labelMedium, color = palette.textMuted)
+                }
+            }
+        }
+        if (progress.isActive) {
+            if (progress.total > 0) {
+                LinearProgressIndicator(
+                    progress = { progress.fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = accentColor,
+                    trackColor = palette.divider
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = accentColor,
+                    trackColor = palette.divider
+                )
+            }
+            if (progress.snippet.isNotBlank()) {
+                Text(
+                    text = "“${progress.snippet}…”",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExplanationPanel(
+    mode: SegmentMode,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    activeSegment: SegmentEntity?,
+    onPrepareBook: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (mode == SegmentMode.READ_ALOUD) {
+                        if (activeSegment != null) "Read Aloud • Page ${activeSegment.pageNumber}" else "Full Story Voiceover"
+                    } else {
+                        if (activeSegment != null) "Explanation • Page ${activeSegment.pageNumber}" else "Explanation guide"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = palette.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
+            if (activeSegment != null) {
+                Text(
+                    text = activeSegment.explanation,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                    color = palette.textSecondary,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (mode == SegmentMode.READ_ALOUD) {
+                            "Generate verbatim voiceover for the full story (uses zero Gemini quota)."
+                        } else {
+                            "No explanations yet. Add your Gemini key in Settings, then prepare this book."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onPrepareBook,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = palette.surface
+                        )
+                    ) {
+                        Text(if (mode == SegmentMode.READ_ALOUD) "Generate" else "Prepare")
+                    }
+                    TextButton(onClick = onOpenSettings) {
+                        Text("Voice", color = palette.accent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlimPlayerBar(
+    isPlaying: Boolean,
+    hasAudio: Boolean,
+    speed: Float,
+    progress: Float,
+    onRewind5s: () -> Unit,
+    onForward5s: () -> Unit,
+    onPrevious: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onSelectSpeed: (Float) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    val speedOptions = remember { listOf(0.75f, 0.9f, 1.0f, 1.15f, 1.25f, 1.5f, 1.75f, 2.0f) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp),
+            color = palette.accent,
+            trackColor = palette.surfaceElevated
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onPrevious, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = palette.textPrimary
+                    )
+                }
+                IconButton(onClick = onRewind5s, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Replay5,
+                        contentDescription = "Rewind 5 seconds",
+                        tint = palette.textPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = if (hasAudio) palette.accent else palette.surfaceElevated,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(onClick = onPlayPause)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = if (hasAudio) palette.surface else palette.textPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+                IconButton(onClick = onForward5s, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Forward5,
+                        contentDescription = "Forward 5 seconds",
+                        tint = palette.textPrimary
+                    )
+                }
+                IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.SkipNext,
+                        contentDescription = "Next",
+                        tint = palette.textPrimary
+                    )
+                }
+            }
+
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.surfaceElevated,
+                    modifier = Modifier.clickable { showSpeedMenu = true }
+                ) {
+                    Text(
+                        text = "${if (speed % 1f == 0f) speed.toInt() else speed}x",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showSpeedMenu,
+                    onDismissRequest = { showSpeedMenu = false }
+                ) {
+                    speedOptions.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${if (option % 1f == 0f) option.toInt() else option}x" +
+                                        if (option == 1.0f) " (Normal)" else "",
+                                    fontWeight = if (option == speed) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (option == speed) palette.accent else palette.textPrimary
+                                )
+                            },
+                            onClick = {
+                                showSpeedMenu = false
+                                onSelectSpeed(option)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceControls(
+    settings: ReaderSettings,
+    onThemeChange: (ReaderThemeMode) -> Unit,
+    onFontSizeChange: (Float) -> Unit,
+    onLineSpacingChange: (Float) -> Unit,
+    onToggleSerif: (Boolean) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Text(
+            text = "Reading Appearance",
+            style = MaterialTheme.typography.titleMedium,
+            color = palette.textPrimary
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ReaderThemeMode.entries.forEach { mode ->
+                val p = paletteFor(mode)
+                val selected = settings.themeMode == mode
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.background,
+                    tonalElevation = 0.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) palette.accent else p.divider
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onThemeChange(mode) }
+                ) {
+                    Text(
+                        text = mode.name.lowercase().replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.textPrimary,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
+                    )
+                }
+            }
+        }
+
+        Column {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Font size", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                Text("${settings.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+            }
+            Slider(
+                value = settings.fontSizeSp,
+                onValueChange = onFontSizeChange,
+                valueRange = 14f..26f
+            )
+        }
+
+        Column {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Line spacing", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                Text(String.format("%.2fx", settings.lineSpacingMultiplier), style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+            }
+            Slider(
+                value = settings.lineSpacingMultiplier,
+                onValueChange = onLineSpacingChange,
+                valueRange = 1.25f..2.0f
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            listOf(true to "Serif", false to "Sans-serif").forEach { (isSerif, label) ->
+                val selected = settings.useSerifFont == isSerif
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) palette.accentSoft else palette.surfaceElevated,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onToggleSerif(isSerif) }
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = if (isSerif) FontFamily.Serif else FontFamily.SansSerif,
+                        color = if (selected) palette.accent else palette.textPrimary,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
