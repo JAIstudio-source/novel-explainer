@@ -51,7 +51,8 @@ enum class ExplanationPreset(val label: String, val targetWords: Int, val descri
 }
 
 enum class VoiceEngineType(val id: String, val displayName: String) {
-    KOKORO_ON_DEVICE("kokoro_local", "Kokoro Neural (On-device, Free)"),
+    KOKORO_ON_DEVICE("kokoro_local", "Kokoro / Piper (On-Device, Offline)"),
+    REMOTE_GPU("remote_gpu", "Remote GPU Server (Kaggle / Cloudflare)"),
     CHIRP_3_HD("chirp3_hd", "Chirp 3: HD (Google Cloud)")
 }
 

@@ -86,11 +86,16 @@ fun SettingsScreen(
     var chirpKeyInput by remember { mutableStateOf("") }
     var hasChirpKey by remember { mutableStateOf(false) }
     var kokoroUrlInput by remember { mutableStateOf("") }
+    var remoteTokenInput by remember { mutableStateOf("") }
+    var hasRemoteToken by remember { mutableStateOf(false) }
+    var remoteStatusText by remember { mutableStateOf<String?>(null) }
+    var remoteTesting by remember { mutableStateOf(false) }
     var modelInput by remember { mutableStateOf(settings.geminiModel) }
 
     LaunchedEffect(Unit) {
         hasGeminiKey = container.secretStore.hasSecret(KeystoreSecretStore.KEY_GEMINI_API)
         hasChirpKey = container.secretStore.hasSecret(KeystoreSecretStore.KEY_CHIRP_API)
+        hasRemoteToken = container.secretStore.hasSecret(KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN)
         kokoroUrlInput = container.secretStore.getSecret(KeystoreSecretStore.KEY_KOKORO_ENDPOINT).orEmpty()
     }
     LaunchedEffect(settings.geminiModel) {
@@ -608,6 +613,161 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text("Save Endpoint URL")
+                        }
+                    } else if (settings.voiceEngineType == VoiceEngineType.REMOTE_GPU) {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        var isPreviewingRemote by remember { mutableStateOf(false) }
+
+                        Text(
+                            text = "Connect to your Kaggle T4/P100 GPU notebook running Kokoro (or any OpenAI-compatible /v1/audio/speech server) via Cloudflare Tunnel.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = kokoroUrlInput,
+                            onValueChange = { kokoroUrlInput = it },
+                            label = { Text("Cloudflare Tunnel URL") },
+                            placeholder = { Text("https://xxxx.trycloudflare.com") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = remoteTokenInput,
+                            onValueChange = { remoteTokenInput = it },
+                            label = {
+                                Text(if (hasRemoteToken) "Bearer Token (Saved • optional)" else "Bearer Token (optional)")
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !remoteTesting,
+                                onClick = {
+                                    remoteTesting = true
+                                    remoteStatusText = "Testing connection…"
+                                    scope.launch {
+                                        container.secretStore.putSecret(
+                                            KeystoreSecretStore.KEY_KOKORO_ENDPOINT,
+                                            kokoroUrlInput
+                                        )
+                                        if (remoteTokenInput.isNotBlank()) {
+                                            container.secretStore.putSecret(
+                                                KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN,
+                                                remoteTokenInput
+                                            )
+                                            remoteTokenInput = ""
+                                            hasRemoteToken = true
+                                        }
+                                        val remoteEngine = container.voiceEngine(
+                                            VoiceEngineType.REMOTE_GPU,
+                                            settings
+                                        ) as jai.novel.explainer.data.tts.KokoroVoiceEngine
+                                        remoteEngine.testConnection()
+                                            .onSuccess { ms ->
+                                                remoteStatusText = "Connected in ${ms}ms"
+                                            }
+                                            .onFailure { err ->
+                                                remoteStatusText = err.message ?: "Connection failed."
+                                            }
+                                        remoteTesting = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = palette.surface
+                                )
+                            ) {
+                                Text(if (remoteTesting) "Testing…" else "Save & Test")
+                            }
+
+                            OutlinedButton(
+                                enabled = !isPreviewingRemote,
+                                onClick = {
+                                    isPreviewingRemote = true
+                                    scope.launch {
+                                        container.secretStore.putSecret(
+                                            KeystoreSecretStore.KEY_KOKORO_ENDPOINT,
+                                            kokoroUrlInput
+                                        )
+                                        val previewFile = File(context.cacheDir, "remote_preview.wav")
+                                        val engine = container.voiceEngine(VoiceEngineType.REMOTE_GPU, settings)
+                                        engine.synthesize(
+                                            "Rain tapped gently against the leaded window of Harrow and Sons.",
+                                            previewFile,
+                                            settings.kokoroVoiceId
+                                        ).onSuccess { res ->
+                                            runCatching {
+                                                MediaPlayer().apply {
+                                                    setDataSource(res.audioFile.absolutePath)
+                                                    setOnCompletionListener { it.release() }
+                                                    prepare()
+                                                    start()
+                                                }
+                                            }
+                                        }.onFailure { err ->
+                                            snackbarHostState.showSnackbar(err.message ?: "Preview failed.")
+                                        }
+                                        isPreviewingRemote = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(if (isPreviewingRemote) "Loading…" else "Preview")
+                            }
+                        }
+
+                        remoteStatusText?.let { status ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (status.startsWith("Connected")) palette.success else palette.danger
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Speaker Voice (synced with Kaggle server)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VoiceCatalog.kokoroVoices.forEach { voice ->
+                                val selected = settings.kokoroVoiceId == voice.id
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) palette.accent else palette.surfaceElevated,
+                                    modifier = Modifier.clickable {
+                                        scope.launch { container.preferences.setKokoroVoice(voice.id) }
+                                    }
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = voice.displayName,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (selected) palette.surface else palette.textPrimary
+                                        )
+                                        Text(
+                                            text = "${voice.accent} • ${voice.gender}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) palette.surface.copy(alpha = 0.85f) else palette.textMuted
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else {
                         OutlinedTextField(

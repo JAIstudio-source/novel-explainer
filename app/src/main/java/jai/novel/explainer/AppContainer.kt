@@ -43,17 +43,13 @@ class AppContainer(context: Context) {
 
     fun voiceEngine(type: VoiceEngineType, settings: ReaderSettings): VoiceEngine {
         return when (type) {
-            VoiceEngineType.KOKORO_ON_DEVICE -> {
-                if (kokoroModelManager.isModelReady(settings.kokoroModelId)) {
-                    sherpaLocalEngine
-                } else {
-                    KokoroVoiceEngine(
-                        endpointProvider = { secretStore.getSecret(KeystoreSecretStore.KEY_KOKORO_ENDPOINT) },
-                        localModelReadyProvider = { kokoroModelManager.isModelReady(settings.kokoroModelId) },
-                        defaultVoiceId = settings.kokoroVoiceId
-                    )
-                }
-            }
+            VoiceEngineType.KOKORO_ON_DEVICE -> sherpaLocalEngine
+            VoiceEngineType.REMOTE_GPU -> KokoroVoiceEngine(
+                endpointProvider = { secretStore.getSecret(KeystoreSecretStore.KEY_KOKORO_ENDPOINT) },
+                tokenProvider = { secretStore.getSecret(KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN) },
+                synthesisSpeedProvider = { preferences.settingsFlow.first().synthesisSpeed },
+                defaultVoiceId = settings.kokoroVoiceId
+            )
             VoiceEngineType.CHIRP_3_HD -> Chirp3HdVoiceEngine(
                 apiKeyProvider = { secretStore.getSecret(KeystoreSecretStore.KEY_CHIRP_API) },
                 quotaManager = quotaManager,

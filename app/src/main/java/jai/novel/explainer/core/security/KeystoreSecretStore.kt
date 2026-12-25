@@ -33,6 +33,7 @@ class KeystoreSecretStore(private val context: Context) {
         val KEY_GEMINI_API = "gemini_api_key"
         val KEY_CHIRP_API = "chirp_tts_api_key"
         val KEY_KOKORO_ENDPOINT = "kokoro_endpoint_url"
+        val KEY_REMOTE_GPU_TOKEN = "remote_gpu_bearer_token"
     }
 
     suspend fun putSecret(name: String, plaintext: String) {

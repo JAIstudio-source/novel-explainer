@@ -17,33 +17,76 @@ import java.util.concurrent.TimeUnit
 private data class KokoroOpenAiSpeechRequest(
     val model: String = "kokoro",
     val input: String,
-    val voice: String = "af_heart",
-    val response_format: String = "mp3"
+    val voice: String = "af_bella",
+    val speed: Float = 1.0f,
+    val response_format: String = "wav"
 )
 
 /**
- * Kokoro Neural TTS engine (OpenAI-compatible `/v1/audio/speech` adapter for self-hosted
- * Kokoro-FastAPI or local neural server, and ready to swap in on-device ONNX runtime binary
- * without touching playback or WorkManager code).
- *
- * Zero cloud character limits; natural human-quality voice.
+ * OpenAI-compatible remote GPU TTS engine (`/v1/audio/speech`), designed to connect
+ * seamlessly to a Kaggle T4/P100 GPU notebook exposed via Cloudflare Tunnel
+ * (supports Kokoro-FastAPI, our bundled Kaggle script, or any compatible server).
  */
 class KokoroVoiceEngine(
     private val endpointProvider: suspend () -> String?,
+    private val tokenProvider: suspend () -> String? = { null },
+    private val synthesisSpeedProvider: suspend () -> Float = { 0.90f },
     private val localModelReadyProvider: () -> Boolean = { false },
-    private val defaultVoiceId: String = "af_heart",
+    private val defaultVoiceId: String = "af_bella",
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 ) : VoiceEngine {
 
-    override val engineId: String = "kokoro_local"
-    override val displayName: String = "Kokoro Neural (Free, High Quality)"
-    override val fileExtension: String = "mp3"
+    override val engineId: String = "remote_gpu"
+    override val displayName: String = "Remote GPU Server (Kaggle / Cloudflare)"
+    override val fileExtension: String = "wav"
     override val monthlyCharacterLimit: Long? = null
 
     private val json = Json { encodeDefaults = true }
+
+    private fun resolveSpeechUrl(raw: String): String {
+        val cleaned = raw.trim().trimEnd('/')
+        return when {
+            cleaned.endsWith("/audio/speech") -> cleaned
+            cleaned.endsWith("/v1") -> "$cleaned/audio/speech"
+            else -> "$cleaned/v1/audio/speech"
+        }
+    }
+
+    private fun resolveHealthUrl(raw: String): String {
+        val cleaned = raw.trim().trimEnd('/')
+        val base = cleaned
+            .removeSuffix("/v1/audio/speech")
+            .removeSuffix("/audio/speech")
+            .removeSuffix("/v1")
+            .trimEnd('/')
+        return "$base/health"
+    }
+
+    suspend fun testConnection(): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawUrl = endpointProvider()?.trim().orEmpty()
+            if (rawUrl.isBlank()) {
+                throw IllegalStateException("Paste your Cloudflare Tunnel URL first.")
+            }
+            val token = tokenProvider()?.trim().orEmpty()
+            val healthUrl = resolveHealthUrl(rawUrl)
+            val reqBuilder = Request.Builder().url(healthUrl).get()
+            if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
+
+            val startNs = System.nanoTime()
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                if (!response.isSuccessful) {
+                    throw IOException("Server responded HTTP ${response.code} at $healthUrl")
+                }
+                elapsedMs
+            }
+        }
+    }
 
     override suspend fun synthesize(
         text: String,
@@ -51,47 +94,56 @@ class KokoroVoiceEngine(
         voiceId: String?
     ): Result<SynthesisResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val baseUrl = endpointProvider()?.trim()?.trimEnd('/')
-            if (baseUrl.isNullOrBlank()) {
-                if (localModelReadyProvider()) {
-                    throw IllegalStateException(
-                        "Kokoro model files are downloaded on device! On-device ONNX inference runtime " +
-                            "is next to wire, or add your Kokoro-FastAPI URL in Settings to synthesize now."
-                    )
-                } else {
-                    throw IllegalStateException(
-                        "Kokoro neural model is not installed yet. Open Settings → Download Kokoro Model " +
-                            "(or set a self-hosted Kokoro URL), or switch to Chirp 3: HD."
-                    )
-                }
+            val rawUrl = endpointProvider()?.trim().orEmpty()
+            if (rawUrl.isBlank()) {
+                throw IllegalStateException(
+                    "Remote GPU URL is not set. Paste your Cloudflare Tunnel URL in Settings → Remote GPU Server."
+                )
             }
 
-            val url = if (baseUrl.endsWith("/audio/speech")) baseUrl else "$baseUrl/v1/audio/speech"
+            val url = resolveSpeechUrl(rawUrl)
+            val token = tokenProvider()?.trim().orEmpty()
             val selectedVoice = voiceId?.takeIf { it.isNotBlank() } ?: defaultVoiceId
+            val speed = synthesisSpeedProvider().coerceIn(0.70f, 1.30f)
+
             val payload = KokoroOpenAiSpeechRequest(
                 input = text.trim(),
                 voice = selectedVoice,
-                response_format = "mp3"
+                speed = speed,
+                response_format = "wav"
             )
             val body = json.encodeToString(KokoroOpenAiSpeechRequest.serializer(), payload)
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
 
-            val request = Request.Builder().url(url).post(body).build()
-            httpClient.newCall(request).execute().use { response ->
+            val reqBuilder = Request.Builder().url(url).post(body)
+            if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
+
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     val err = response.body?.string().orEmpty().take(240)
-                    throw IOException("Kokoro TTS error (${response.code}): $err")
+                    throw IOException("Remote GPU TTS error (${response.code}): $err")
                 }
                 val bytes = response.body?.bytes()
-                    ?: throw IOException("Kokoro TTS returned empty audio body.")
+                    ?: throw IOException("Remote GPU TTS returned empty audio body.")
+                if (bytes.isEmpty()) {
+                    throw IOException("Remote GPU TTS returned 0 bytes.")
+                }
 
                 outputFile.parentFile?.mkdirs()
-                outputFile.writeBytes(bytes)
+                // Atomic write via .tmp so ExoPlayer never reads a half-written file
+                val tmpFile = File(outputFile.parentFile, "${outputFile.name}.tmp")
+                tmpFile.writeBytes(bytes)
+                if (outputFile.exists()) outputFile.delete()
+                if (!tmpFile.renameTo(outputFile)) {
+                    tmpFile.copyTo(outputFile, overwrite = true)
+                    tmpFile.delete()
+                }
 
+                val durationMs = readDurationMs(outputFile)
                 SynthesisResult(
                     audioFile = outputFile,
-                    mimeType = "audio/mpeg",
-                    durationMs = readDurationMs(outputFile),
+                    mimeType = if (bytes.size >= 4 && String(bytes, 0, 4) == "RIFF") "audio/wav" else "audio/mpeg",
+                    durationMs = durationMs,
                     charactersBilled = 0
                 )
             }
