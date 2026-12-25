@@ -15,11 +15,16 @@ import jai.novel.explainer.NovelExplainerApp
 import jai.novel.explainer.core.database.SegmentEntity
 import jai.novel.explainer.core.database.SegmentMode
 import jai.novel.explainer.core.database.SegmentStatus
+import jai.novel.explainer.core.database.VoiceEngineType
 import jai.novel.explainer.core.quota.QuotaExceededException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class SynthesizeAudioWorker(
     appContext: Context,
@@ -108,109 +113,133 @@ class SynthesizeAudioWorker(
             )
         }
 
+        val alreadyDoneAtomic = AtomicInteger(alreadyDone)
         var lastNotificationUpdateMs = 0L
-        for (segment in pending) {
+        val concurrency = if (settings.voiceEngineType == VoiceEngineType.REMOTE_GPU) 2 else 1
+
+        for (chunk in pending.chunked(concurrency)) {
             if (isStopped) {
+                val doneNow = alreadyDoneAtomic.get()
                 container.progressStore.update(
                     BookPreparationProgress(
                         bookId = bookId,
                         mode = mode,
                         phase = PrepPhase.PAUSED_OR_ERROR,
-                        current = alreadyDone,
+                        current = doneNow,
                         total = totalForMode,
-                        detail = "Stopped ($alreadyDone/$totalForMode saved).",
+                        detail = "Stopped ($doneNow/$totalForMode saved).",
                         isActive = false
                     )
                 )
                 return Result.success()
             }
 
-            val existingFile = segment.audioPath?.let { File(it) }
-            if (segment.status == SegmentStatus.AUDIO_READY && existingFile?.exists() == true && existingFile.length() > 0L) {
-                continue
+            val outcomes = coroutineScope {
+                chunk.map { segment ->
+                    async {
+                        val existingFile = segment.audioPath?.let { File(it) }
+                        if (segment.status == SegmentStatus.AUDIO_READY &&
+                            existingFile?.exists() == true &&
+                            existingFile.length() > 0L
+                        ) {
+                            return@async null
+                        }
+
+                        val doneBefore = alreadyDoneAtomic.get()
+                        container.progressStore.update(
+                            BookPreparationProgress(
+                                bookId = bookId,
+                                mode = mode,
+                                phase = PrepPhase.GENERATING_VOICEOVER,
+                                current = doneBefore,
+                                total = totalForMode,
+                                detail = if (concurrency > 1) {
+                                    "Dual-GPU voiceover (${doneBefore + 1}/$totalForMode) • Page ${segment.pageNumber}"
+                                } else {
+                                    "Generating $modeLabel voiceover (${doneBefore + 1}/$totalForMode) • Page ${segment.pageNumber}"
+                                },
+                                snippet = segment.explanation.take(90).replace('\n', ' '),
+                                isActive = true
+                            )
+                        )
+
+                        val outputFile = File(audioDir, "${segment.id}.${engine.fileExtension}")
+                        val res = engine.synthesize(
+                            text = segment.explanation,
+                            outputFile = outputFile,
+                            voiceId = null
+                        )
+                        segment to res
+                    }
+                }.awaitAll()
             }
 
-            // Track active segment in memory ONLY (skip redundant Room SYNTHESIZING write
-            // so Room stops re-emitting all 3,000+ segments twice per clip!).
-            container.progressStore.update(
-                BookPreparationProgress(
-                    bookId = bookId,
-                    mode = mode,
-                    phase = PrepPhase.GENERATING_VOICEOVER,
-                    current = alreadyDone,
-                    total = totalForMode,
-                    detail = "Generating $modeLabel voiceover (${alreadyDone + 1}/$totalForMode) • Page ${segment.pageNumber}",
-                    snippet = segment.explanation.take(90).replace('\n', ' '),
-                    isActive = true
-                )
-            )
-
-            val outputFile = File(audioDir, "${segment.id}.${engine.fileExtension}")
-
-            val result = engine.synthesize(
-                text = segment.explanation,
-                outputFile = outputFile,
-                voiceId = null
-            )
-
-            result.fold(
-                onSuccess = { synthesis ->
-                    container.database.segmentDao().updateAudio(
-                        segmentId = segment.id,
-                        status = SegmentStatus.AUDIO_READY,
-                        audioPath = synthesis.audioFile.absolutePath,
-                        durationMs = synthesis.durationMs,
-                        voiceEngineId = engine.engineId
-                    )
-                    alreadyDone++
-                    val nowMs = System.currentTimeMillis()
-                    // Throttle foreground notification IPC to at most once every 1.2s
-                    if (nowMs - lastNotificationUpdateMs >= 1_200L || alreadyDone == totalForMode) {
-                        lastNotificationUpdateMs = nowMs
-                        runCatching {
-                            setForeground(
-                                createForegroundInfo(
-                                    bookId = bookId,
-                                    title = "Generating $modeLabel voiceover",
-                                    text = "${book.title} • $alreadyDone/$totalForMode (Page ${segment.pageNumber})",
-                                    current = alreadyDone,
-                                    total = totalForMode
+            var shouldFail: Result? = null
+            for (pair in outcomes) {
+                val (segment, result) = pair ?: continue
+                result.fold(
+                    onSuccess = { synthesis ->
+                        container.database.segmentDao().updateAudio(
+                            segmentId = segment.id,
+                            status = SegmentStatus.AUDIO_READY,
+                            audioPath = synthesis.audioFile.absolutePath,
+                            durationMs = synthesis.durationMs,
+                            voiceEngineId = engine.engineId
+                        )
+                        val doneNow = alreadyDoneAtomic.incrementAndGet()
+                        alreadyDone = doneNow
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastNotificationUpdateMs >= 1_200L || doneNow == totalForMode) {
+                            lastNotificationUpdateMs = nowMs
+                            runCatching {
+                                setForeground(
+                                    createForegroundInfo(
+                                        bookId = bookId,
+                                        title = "Generating $modeLabel voiceover",
+                                        text = "${book.title} • $doneNow/$totalForMode (Page ${segment.pageNumber})",
+                                        current = doneNow,
+                                        total = totalForMode
+                                    )
                                 )
+                            }
+                        }
+                        container.progressStore.update(
+                            BookPreparationProgress(
+                                bookId = bookId,
+                                mode = mode,
+                                phase = PrepPhase.GENERATING_VOICEOVER,
+                                current = doneNow,
+                                total = totalForMode,
+                                detail = "Saved $modeLabel audio ($doneNow/$totalForMode) • Page ${segment.pageNumber}",
+                                snippet = segment.explanation.take(90).replace('\n', ' '),
+                                isActive = true
                             )
+                        )
+                    },
+                    onFailure = { err ->
+                        container.database.segmentDao().updateStatus(segment.id, SegmentStatus.FAILED)
+                        val doneNow = alreadyDoneAtomic.get()
+                        container.progressStore.update(
+                            BookPreparationProgress(
+                                bookId = bookId,
+                                mode = mode,
+                                phase = PrepPhase.PAUSED_OR_ERROR,
+                                current = doneNow,
+                                total = totalForMode,
+                                detail = err.message ?: "Voice synthesis failed.",
+                                isActive = false,
+                                error = err.message
+                            )
+                        )
+                        shouldFail = when {
+                            err is QuotaExceededException -> Result.failure()
+                            runAttemptCount < 1 -> Result.retry()
+                            else -> Result.failure()
                         }
                     }
-                    container.progressStore.update(
-                        BookPreparationProgress(
-                            bookId = bookId,
-                            mode = mode,
-                            phase = PrepPhase.GENERATING_VOICEOVER,
-                            current = alreadyDone,
-                            total = totalForMode,
-                            detail = "Saved $modeLabel audio ($alreadyDone/$totalForMode) • Page ${segment.pageNumber}",
-                            snippet = segment.explanation.take(90).replace('\n', ' '),
-                            isActive = true
-                        )
-                    )
-                },
-                onFailure = { err ->
-                    container.database.segmentDao().updateStatus(segment.id, SegmentStatus.FAILED)
-                    container.progressStore.update(
-                        BookPreparationProgress(
-                            bookId = bookId,
-                            mode = mode,
-                            phase = PrepPhase.PAUSED_OR_ERROR,
-                            current = alreadyDone,
-                            total = totalForMode,
-                            detail = err.message ?: "Voice synthesis failed.",
-                            isActive = false,
-                            error = err.message
-                        )
-                    )
-                    if (err is QuotaExceededException) return Result.failure()
-                    if (runAttemptCount < 1) return Result.retry()
-                    return Result.failure()
-                }
-            )
+                )
+            }
+            shouldFail?.let { return it }
         }
 
         container.progressStore.update(
