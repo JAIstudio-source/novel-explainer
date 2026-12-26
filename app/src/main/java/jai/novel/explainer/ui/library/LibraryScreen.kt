@@ -128,18 +128,18 @@ fun LibraryScreen(
         }
     }
 
-    val epubPicker = rememberLauncherForActivityResult(
+    val bookPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             isImporting = true
             scope.launch {
-                runCatching { container.bookRepository.importEpubFromUri(uri) }
+                runCatching { container.bookRepository.importBookFromUri(uri) }
                     .onSuccess { book ->
                         snackbarHostState.showSnackbar("Imported \"${book.title}\" (${book.totalPages} pages)")
                     }
                     .onFailure { err ->
-                        snackbarHostState.showSnackbar(err.message ?: "Failed to import EPUB.")
+                        snackbarHostState.showSnackbar(err.message ?: "Failed to import book.")
                     }
                 isImporting = false
             }
@@ -192,8 +192,14 @@ fun LibraryScreen(
                 ActionHeaderCard(
                     isImporting = isImporting,
                     hasSample = books.any { it.isSample },
-                    onImportEpub = {
-                        epubPicker.launch(arrayOf("application/epub+zip", "application/octet-stream"))
+                    onImportBook = {
+                        bookPicker.launch(
+                            arrayOf(
+                                "application/epub+zip",
+                                "application/pdf",
+                                "application/octet-stream"
+                            )
+                        )
                     },
                     onLoadSample = {
                         isImporting = true
@@ -299,7 +305,7 @@ fun LibraryScreen(
 private fun ActionHeaderCard(
     isImporting: Boolean,
     hasSample: Boolean,
-    onImportEpub: () -> Unit,
+    onImportBook: () -> Unit,
     onLoadSample: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
@@ -336,7 +342,7 @@ private fun ActionHeaderCard(
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "EPUB now • PDF & OCR in Milestone 5",
+                        text = "EPUB & text PDF supported • OCR coming soon",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )
@@ -355,7 +361,7 @@ private fun ActionHeaderCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = onImportEpub,
+                    onClick = onImportBook,
                     enabled = !isImporting,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -366,7 +372,7 @@ private fun ActionHeaderCard(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Import EPUB", maxLines = 1)
+                    Text("Import Book", maxLines = 1)
                 }
 
                 OutlinedButton(

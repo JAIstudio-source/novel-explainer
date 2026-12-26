@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.SkipNext
@@ -108,6 +109,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import jai.novel.explainer.AppContainer
+import jai.novel.explainer.core.database.BookFormat
 import jai.novel.explainer.core.database.ParagraphEntity
 import jai.novel.explainer.core.database.ReaderThemeMode
 import jai.novel.explainer.core.database.ReadingPositionEntity
@@ -132,6 +134,7 @@ fun ReaderScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onEditBook: () -> Unit,
+    onOpenStoryBible: (Int) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
@@ -155,6 +158,7 @@ fun ReaderScreen(
 
     var didRestoreBookmark by remember { mutableStateOf(false) }
     var isWaitingForNextAudio by remember { mutableStateOf(false) }
+    var showOriginalPdf by remember { mutableStateOf(false) }
 
     val paragraphsByIndex = remember(paragraphs) {
         paragraphs.associateBy { it.globalIndex }
@@ -449,6 +453,15 @@ fun ReaderScreen(
                                 contentDescription = "Bookmark position",
                                 tint = if (isBookmarked) palette.accent else palette.textPrimary
                             )
+                        }
+                        if (book?.format == BookFormat.PDF_TEXT && !book?.sourcePath.isNullOrBlank()) {
+                            IconButton(onClick = { showOriginalPdf = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureAsPdf,
+                                    contentDescription = "Original PDF page",
+                                    tint = palette.textPrimary
+                                )
+                            }
                         }
                         IconButton(onClick = { showChaptersSheet = true }) {
                             Icon(
@@ -954,11 +967,34 @@ fun ReaderScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         color = palette.textPrimary
                     )
-                    TextButton(onClick = {
-                        showChaptersSheet = false
-                        onEditBook()
-                    }) {
-                        Text("Edit Text", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            showChaptersSheet = false
+                            scope.launch {
+                                PreparationScheduler.prioritizePage(
+                                    context = context,
+                                    db = container.database,
+                                    bookId = bookId,
+                                    startPage = currentVisiblePage,
+                                    endPage = (currentVisiblePage + 2).coerceAtMost(book?.totalPages ?: currentVisiblePage)
+                                )
+                                snackbarHostState.showSnackbar("Prioritized page $currentVisiblePage for explanation.")
+                            }
+                        }) {
+                            Text("Explain p.$currentVisiblePage", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = {
+                            showChaptersSheet = false
+                            onOpenStoryBible(currentVisiblePage)
+                        }) {
+                            Text("Bible", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = {
+                            showChaptersSheet = false
+                            onEditBook()
+                        }) {
+                            Text("Edit", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -1015,6 +1051,17 @@ fun ReaderScreen(
                 }
                 Spacer(modifier = Modifier.height(14.dp))
             }
+        }
+    }
+
+    if (showOriginalPdf) {
+        val pdfPath = book?.sourcePath
+        if (!pdfPath.isNullOrBlank()) {
+            PdfOriginalPageDialog(
+                sourcePath = pdfPath,
+                initialPage = currentVisiblePage,
+                onDismiss = { showOriginalPdf = false }
+            )
         }
     }
 

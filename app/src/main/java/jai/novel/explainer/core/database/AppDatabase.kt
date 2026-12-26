@@ -5,6 +5,8 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -35,6 +37,24 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `segments` ADD COLUMN `mode` TEXT NOT NULL DEFAULT 'EXPLAIN'"
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_segments_bookId_pageNumber`")
+                db.execSQL("DROP INDEX IF EXISTS `index_segments_bookId_status`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_segments_bookId_mode_pageNumber` " +
+                        "ON `segments` (`bookId`, `mode`, `pageNumber`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_segments_bookId_mode_status` " +
+                        "ON `segments` (`bookId`, `mode`, `status`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -42,7 +62,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "novel_explainer.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { INSTANCE = it }
             }

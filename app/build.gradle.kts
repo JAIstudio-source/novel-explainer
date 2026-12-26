@@ -90,6 +90,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.jsoup)
     implementation(libs.commons.compress)
+    implementation(libs.pdfbox.android)
     implementation(files("libs/sherpa-onnx-1.12.40.aar"))
 
     debugImplementation(libs.androidx.ui.tooling)

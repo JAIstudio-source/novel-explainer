@@ -8,7 +8,10 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import jai.novel.explainer.core.database.AppDatabase
+import jai.novel.explainer.core.database.QueueRequestEntity
 import jai.novel.explainer.core.database.SegmentMode
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 object PreparationScheduler {
@@ -122,6 +125,34 @@ object PreparationScheduler {
             .beginUniqueWork("batch_${bookId}_$startPage", ExistingWorkPolicy.REPLACE, explainReq)
             .then(ttsReq)
             .enqueue()
+    }
+
+    /**
+     * Records a high-priority jump-to-front request in Room so ExplainBatchWorker
+     * processes the requested page range ahead of sequential background batches.
+     */
+    suspend fun prioritizePage(
+        context: Context,
+        db: AppDatabase,
+        bookId: String,
+        startPage: Int,
+        endPage: Int = startPage + 2,
+        priority: Int = 0
+    ) {
+        val safeStart = startPage.coerceAtLeast(1)
+        val safeEnd = endPage.coerceAtLeast(safeStart)
+        db.queueRequestDao().deleteByPage(bookId, safeStart)
+        db.queueRequestDao().upsert(
+            QueueRequestEntity(
+                id = UUID.randomUUID().toString(),
+                bookId = bookId,
+                startPage = safeStart,
+                endPage = safeEnd,
+                priority = priority,
+                createdAt = System.currentTimeMillis()
+            )
+        )
+        enqueueLookaheadOrJump(context, bookId, safeStart, safeEnd)
     }
 
     fun cancelBookWork(context: Context, bookId: String) {

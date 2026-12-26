@@ -8,7 +8,9 @@ import jai.novel.explainer.core.database.AppDatabase
 import jai.novel.explainer.core.database.BookEntity
 import jai.novel.explainer.core.database.ParagraphEntity
 import jai.novel.explainer.core.database.ReadingPositionEntity
+import jai.novel.explainer.data.importer.BookImporter
 import jai.novel.explainer.data.importer.EpubImporter
+import jai.novel.explainer.data.importer.PdfImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -17,7 +19,8 @@ import java.util.UUID
 class BookRepository(
     private val context: Context,
     private val db: AppDatabase,
-    private val epubImporter: EpubImporter = EpubImporter()
+    private val epubImporter: EpubImporter = EpubImporter(),
+    private val pdfImporter: PdfImporter = PdfImporter(context)
 ) {
     companion object {
         const val SAMPLE_ASSET_NAME = "sample_short_story.epub"
@@ -26,21 +29,54 @@ class BookRepository(
     private val booksDir: File
         get() = File(context.filesDir, "books").apply { mkdirs() }
 
+    /**
+     * Unified importer that detects EPUB vs PDF from MIME type or filename extension.
+     */
+    suspend fun importBookFromUri(uri: Uri): BookEntity = withContext(Dispatchers.IO) {
+        val displayName = resolveDisplayName(uri)
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val isPdf = mimeType.equals("application/pdf", ignoreCase = true) ||
+            displayName?.endsWith(".pdf", ignoreCase = true) == true
+
+        if (isPdf) {
+            importPdfFromUri(uri)
+        } else {
+            importEpubFromUri(uri)
+        }
+    }
+
     suspend fun importEpubFromUri(uri: Uri): BookEntity = withContext(Dispatchers.IO) {
+        importFromUriInternal(uri, extension = "epub", importer = epubImporter)
+    }
+
+    suspend fun importPdfFromUri(uri: Uri): BookEntity = withContext(Dispatchers.IO) {
+        importFromUriInternal(uri, extension = "pdf", importer = pdfImporter)
+    }
+
+    private suspend fun importFromUriInternal(
+        uri: Uri,
+        extension: String,
+        importer: BookImporter
+    ): BookEntity {
         val bookId = UUID.randomUUID().toString()
         val targetDir = File(booksDir, bookId).apply { mkdirs() }
-        val targetFile = File(targetDir, "source.epub")
+        val targetFile = File(targetDir, "source.$extension")
 
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            targetFile.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IllegalArgumentException("Could not open selected file.")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                targetFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: throw IllegalArgumentException("Could not open selected file.")
 
-        val fallbackTitle = resolveDisplayName(uri)
-            ?.substringBeforeLast('.')
-            ?.takeIf { it.isNotBlank() }
-            ?: "Imported Novel"
+            val fallbackTitle = resolveDisplayName(uri)
+                ?.substringBeforeLast('.')
+                ?.takeIf { it.isNotBlank() }
+                ?: "Imported Novel"
 
-        importAndSave(bookId, targetFile, fallbackTitle, isSample = false)
+            return importAndSave(bookId, targetFile, fallbackTitle, isSample = false, importer = importer)
+        } catch (e: Throwable) {
+            targetDir.deleteRecursively()
+            throw e
+        }
     }
 
     suspend fun importBundledSampleStory(): BookEntity = withContext(Dispatchers.IO) {
@@ -55,7 +91,7 @@ class BookRepository(
             targetFile.outputStream().use { output -> input.copyTo(output) }
         }
 
-        importAndSave(bookId, targetFile, "The Clockmaker's Second Key", isSample = true)
+        importAndSave(bookId, targetFile, "The Clockmaker's Second Key", isSample = true, importer = epubImporter)
     }
 
     suspend fun deleteBook(bookId: String) = withContext(Dispatchers.IO) {
@@ -68,9 +104,10 @@ class BookRepository(
         bookId: String,
         sourceFile: File,
         fallbackTitle: String,
-        isSample: Boolean
+        isSample: Boolean,
+        importer: BookImporter
     ): BookEntity {
-        val imported = epubImporter.importBook(
+        val imported = importer.importBook(
             bookId = bookId,
             sourcePath = sourceFile.absolutePath,
             fallbackTitle = fallbackTitle
