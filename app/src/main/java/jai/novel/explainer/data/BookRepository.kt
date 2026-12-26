@@ -9,6 +9,7 @@ import jai.novel.explainer.core.database.BookEntity
 import jai.novel.explainer.core.database.ParagraphEntity
 import jai.novel.explainer.core.database.ReadingPositionEntity
 import jai.novel.explainer.data.importer.BookImporter
+import jai.novel.explainer.data.importer.CoverExtractor
 import jai.novel.explainer.data.importer.EpubImporter
 import jai.novel.explainer.data.importer.PdfImporter
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +151,15 @@ class BookRepository(
             db.bookDao().upsert(bookEntity)
             db.paragraphDao().insertAll(paragraphEntities)
             db.readingPositionDao().upsert(initialPos)
+        }
+        // Best-effort cover extraction (EPUB cover image or PDF page 1 thumbnail)
+        runCatching {
+            CoverExtractor.extractIfMissing(
+                context = context,
+                bookId = imported.id,
+                sourcePath = imported.sourcePath,
+                format = imported.format
+            )
         }
         return bookEntity
     }

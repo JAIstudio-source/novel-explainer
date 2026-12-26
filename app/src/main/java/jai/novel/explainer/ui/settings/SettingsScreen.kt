@@ -9,17 +9,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,6 +32,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -52,6 +59,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import jai.novel.explainer.AppContainer
 import jai.novel.explainer.core.database.ExplanationPreset
+import jai.novel.explainer.core.database.ReaderThemeMode
 import jai.novel.explainer.core.database.VoiceEngineType
 import jai.novel.explainer.core.prefs.ReaderSettings
 import jai.novel.explainer.core.quota.QuotaSnapshot
@@ -59,8 +67,11 @@ import jai.novel.explainer.core.security.KeystoreSecretStore
 import jai.novel.explainer.data.tts.KokoroDownloadStage
 import jai.novel.explainer.data.tts.VoiceCatalog
 import jai.novel.explainer.ui.theme.LocalReaderPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,11 +86,16 @@ fun SettingsScreen(
 
     val settings by container.preferences.settingsFlow.collectAsState(initial = ReaderSettings())
     val kokoroState by container.kokoroModelManager.state.collectAsState()
-    val quota by container.quotaManager
-        .observeSnapshot(container.preferences.settingsFlow.map { it.dailyGeminiCap })
-        .collectAsState(
-            initial = QuotaSnapshot(0L, 400, 0L, 0L)
+    val quotaFlow = remember(container) {
+        container.quotaManager.observeSnapshot(
+            container.preferences.settingsFlow
+                .map { it.dailyGeminiCap }
+                .distinctUntilChanged()
         )
+    }
+    val quota by quotaFlow.collectAsState(
+        initial = QuotaSnapshot(0L, 400, 0L, 0L)
+    )
 
     var geminiKeyInput by remember { mutableStateOf("") }
     var hasGeminiKey by remember { mutableStateOf(false) }
@@ -93,10 +109,18 @@ fun SettingsScreen(
     var modelInput by remember { mutableStateOf(settings.geminiModel) }
 
     LaunchedEffect(Unit) {
-        hasGeminiKey = container.secretStore.hasSecret(KeystoreSecretStore.KEY_GEMINI_API)
-        hasChirpKey = container.secretStore.hasSecret(KeystoreSecretStore.KEY_CHIRP_API)
-        hasRemoteToken = container.secretStore.hasSecret(KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN)
-        kokoroUrlInput = container.secretStore.getSecret(KeystoreSecretStore.KEY_KOKORO_ENDPOINT).orEmpty()
+        val (gKey, cKey, rToken, kUrl) = withContext(Dispatchers.IO) {
+            listOf(
+                container.secretStore.hasSecret(KeystoreSecretStore.KEY_GEMINI_API),
+                container.secretStore.hasSecret(KeystoreSecretStore.KEY_CHIRP_API),
+                container.secretStore.hasSecret(KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN),
+                container.secretStore.getSecret(KeystoreSecretStore.KEY_KOKORO_ENDPOINT).orEmpty()
+            )
+        }
+        hasGeminiKey = gKey as Boolean
+        hasChirpKey = cKey as Boolean
+        hasRemoteToken = rToken as Boolean
+        kokoroUrlInput = kUrl as String
     }
     LaunchedEffect(settings.geminiModel) {
         if (modelInput != settings.geminiModel) modelInput = settings.geminiModel
@@ -127,12 +151,55 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Theme selector (Dark soft-black/purple default, Light, Sepia)
+            item(key = "theme_picker") {
+                SectionCard(title = "Theme") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            ReaderThemeMode.DARK to "Soft Dark",
+                            ReaderThemeMode.LIGHT to "Light",
+                            ReaderThemeMode.SEPIA to "Sepia"
+                        ).forEach { (mode, label) ->
+                            val selected = settings.themeMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) palette.accentSoft else palette.surfaceElevated,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) palette.accent else palette.divider
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        scope.launch { container.preferences.setThemeMode(mode) }
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) palette.accent else palette.textPrimary,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Free-tier quota card
-            item {
+            item(key = "quota_guards") {
                 SectionCard(title = "Free-Tier Quota Guards") {
                     QuotaMeter(
                         label = "Gemini requests today",
@@ -157,7 +224,7 @@ fun SettingsScreen(
             }
 
             // Explanation length presets
-            item {
+            item(key = "explanation_presets") {
                 SectionCard(title = "Explanation Length Preset") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ExplanationPreset.entries.forEach { preset ->
@@ -194,7 +261,7 @@ fun SettingsScreen(
             }
 
             // Gemini API key (encrypted with Android Keystore)
-            item {
+            item(key = "gemini_settings") {
                 SectionCard(title = "Gemini Flash-Lite (Keystore Encrypted)") {
                     Text(
                         text = "Note: Free-tier Gemini prompts may be used by Google to improve its products.",
@@ -245,7 +312,7 @@ fun SettingsScreen(
             }
 
             // Voice Engine selector (natural neural only)
-            item {
+            item(key = "voice_engine_selector") {
                 SectionCard(title = "Natural Voice Engine (No Robotic TTS)") {
                     // Native neural speaking speed (local state during drag; persist once on release)
                     var localSynthSpeed by remember(settings.synthesisSpeed) {
@@ -285,33 +352,48 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         VoiceEngineType.entries.forEach { engine ->
                             val selected = settings.voiceEngineType == engine
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) palette.accentSoft else palette.surfaceElevated,
-                                border = BorderStroke(
-                                    width = if (selected) 1.5.dp else 0.dp,
-                                    color = if (selected) palette.accent else palette.surfaceElevated
-                                ),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         scope.launch { container.preferences.setVoiceEngine(engine) }
                                     }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
                             ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { scope.launch { container.preferences.setVoiceEngine(engine) } },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = palette.accent,
+                                        unselectedColor = palette.textMuted
+                                    )
+                                )
                                 Text(
                                     text = engine.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (selected) palette.accent else palette.textPrimary,
-                                    modifier = Modifier.padding(12.dp)
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (selected) palette.textPrimary else palette.textSecondary
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+            item(key = "voice_engine_details") {
+                SectionCard(
+                    title = when (settings.voiceEngineType) {
+                        VoiceEngineType.KOKORO_ON_DEVICE -> "On-Device Model & Voices"
+                        VoiceEngineType.REMOTE_GPU -> "Remote GPU Server"
+                        VoiceEngineType.CHIRP_3_HD -> "Chirp 3: HD Configuration"
+                    }
+                ) {
 
                     if (settings.voiceEngineType == VoiceEngineType.KOKORO_ON_DEVICE) {
                         val context = androidx.compose.ui.platform.LocalContext.current
@@ -555,36 +637,10 @@ fun SettingsScreen(
                                 color = palette.textSecondary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                VoiceCatalog.kokoroVoices.forEach { voice ->
-                                    val selected = settings.kokoroVoiceId == voice.id
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) palette.accent else palette.surfaceElevated,
-                                        modifier = Modifier.clickable {
-                                            scope.launch { container.preferences.setKokoroVoice(voice.id) }
-                                        }
-                                    ) {
-                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                            Text(
-                                                text = voice.displayName,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (selected) palette.surface else palette.textPrimary
-                                            )
-                                            Text(
-                                                text = "${voice.accent} • ${voice.gender}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (selected) palette.surface.copy(alpha = 0.85f) else palette.textMuted
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            VoiceDropdownSelector(
+                                selectedVoiceId = settings.kokoroVoiceId,
+                                onSelectVoice = { id -> scope.launch { container.preferences.setKokoroVoice(id) } }
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -739,36 +795,10 @@ fun SettingsScreen(
                             color = palette.textSecondary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            VoiceCatalog.kokoroVoices.forEach { voice ->
-                                val selected = settings.kokoroVoiceId == voice.id
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) palette.accent else palette.surfaceElevated,
-                                    modifier = Modifier.clickable {
-                                        scope.launch { container.preferences.setKokoroVoice(voice.id) }
-                                    }
-                                ) {
-                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                        Text(
-                                            text = voice.displayName,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (selected) palette.surface else palette.textPrimary
-                                        )
-                                        Text(
-                                            text = "${voice.accent} • ${voice.gender}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) palette.surface.copy(alpha = 0.85f) else palette.textMuted
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        VoiceDropdownSelector(
+                            selectedVoiceId = settings.kokoroVoiceId,
+                            onSelectVoice = { id -> scope.launch { container.preferences.setKokoroVoice(id) } }
+                        )
                     } else {
                         OutlinedTextField(
                             value = chirpKeyInput,
@@ -810,6 +840,84 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun VoiceDropdownSelector(
+    selectedVoiceId: String,
+    onSelectVoice: (String) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    val selectedVoice = remember(selectedVoiceId) {
+        VoiceCatalog.kokoroVoices.firstOrNull { it.id == selectedVoiceId }
+            ?: VoiceCatalog.kokoroVoices.first()
+    }
+
+    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(1.dp, palette.divider),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedVoice.displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "${selectedVoice.accent} • ${selectedVoice.gender}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textMuted
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Choose voice",
+                    tint = palette.textSecondary
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = palette.surface
+        ) {
+            VoiceCatalog.kokoroVoices.forEach { voice ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = voice.displayName,
+                                color = if (voice.id == selectedVoiceId) palette.accent else palette.textPrimary,
+                                fontWeight = if (voice.id == selectedVoiceId) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            Text(
+                                text = "${voice.accent} • ${voice.gender}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textMuted
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectVoice(voice.id)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionCard(
     title: String,
     content: @Composable () -> Unit
@@ -818,6 +926,7 @@ private fun SectionCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.surface,
+        border = BorderStroke(1.dp, palette.divider),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {

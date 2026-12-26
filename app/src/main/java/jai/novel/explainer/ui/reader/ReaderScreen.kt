@@ -1,8 +1,13 @@
 package jai.novel.explainer.ui.reader
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -46,6 +51,7 @@ import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.Fullscreen
@@ -73,6 +79,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -119,7 +126,9 @@ import jai.novel.explainer.core.database.SegmentStatus
 import jai.novel.explainer.core.prefs.ReaderSettings
 import jai.novel.explainer.data.tts.VoiceCatalog
 import jai.novel.explainer.ui.theme.LocalReaderPalette
+import jai.novel.explainer.ui.theme.MotionTokens
 import jai.novel.explainer.ui.theme.ReaderFontChoice
+import jai.novel.explainer.ui.theme.pressScale
 import jai.novel.explainer.ui.theme.paletteFor
 import jai.novel.explainer.work.BookPreparationProgress
 import jai.novel.explainer.work.PrepPhase
@@ -159,6 +168,11 @@ fun ReaderScreen(
     var didRestoreBookmark by remember { mutableStateOf(false) }
     var isWaitingForNextAudio by remember { mutableStateOf(false) }
     var showOriginalPdf by remember { mutableStateOf(false) }
+    var bookmarks by remember(bookId) {
+        mutableStateOf(container.readingProgressStore.getBookmarks(bookId))
+    }
+    var chaptersSheetTab by remember { mutableStateOf(0) } // 0 = Chapters, 1 = Bookmarks
+    var pendingRestoreMode by remember { mutableStateOf<SegmentMode?>(null) }
 
     val paragraphsByIndex = remember(paragraphs) {
         paragraphs.associateBy { it.globalIndex }
@@ -248,18 +262,72 @@ fun ReaderScreen(
 
     val listState = rememberLazyListState()
 
-    // Restore exact saved reading & voice position once when opening the book
-    LaunchedEffect(savedPosition?.currentSegmentId, savedPosition?.currentPage, paragraphs.size) {
-        if (!didRestoreBookmark && savedPosition != null && paragraphs.isNotEmpty()) {
-            val pos = savedPosition!!
-            if (!pos.currentSegmentId.isNullOrBlank()) {
-                selectedSegmentId = pos.currentSegmentId
+    // Restore saved reading & voice position once when opening the book (preferring per-mode store)
+    LaunchedEffect(paragraphs.size, segments.size) {
+        if (!didRestoreBookmark && paragraphs.isNotEmpty()) {
+            val modeProgress = container.readingProgressStore.getModeProgress(bookId, activeMode)
+            val targetPage = modeProgress?.page ?: savedPosition?.currentPage
+            val targetSegId = modeProgress?.segmentId ?: savedPosition?.currentSegmentId
+            val savedIdx = modeProgress?.scrollIndex ?: 0
+            if (!targetSegId.isNullOrBlank()) {
+                selectedSegmentId = targetSegId
             }
-            val targetPageIdx = paragraphs.indexOfFirst { it.pageNumber >= pos.currentPage }
-            if (targetPageIdx >= 0) {
-                listState.scrollToItem(targetPageIdx)
+            if (activeMode == SegmentMode.READ_ALOUD) {
+                val targetIdx = when {
+                    savedIdx in paragraphs.indices -> savedIdx
+                    targetPage != null && targetPage > 1 -> paragraphs.indexOfFirst { it.pageNumber >= targetPage }
+                    else -> -1
+                }
+                if (targetIdx >= 0) {
+                    listState.scrollToItem(targetIdx)
+                }
+            } else if (segments.isNotEmpty()) {
+                val targetIdx = when {
+                    savedIdx in segments.indices -> savedIdx
+                    !targetSegId.isNullOrBlank() -> segments.indexOfFirst { it.id == targetSegId }
+                    targetPage != null && targetPage > 1 -> segments.indexOfFirst { it.pageNumber >= targetPage }
+                    else -> -1
+                }
+                if (targetIdx >= 0) {
+                    listState.scrollToItem(targetIdx)
+                }
             }
             didRestoreBookmark = true
+        }
+    }
+
+    // Restore per-mode scroll & segment position whenever switching Read Aloud <-> Explain
+    LaunchedEffect(pendingRestoreMode, paragraphs.size, segments.size) {
+        val targetMode = pendingRestoreMode ?: return@LaunchedEffect
+        if (targetMode != activeMode) return@LaunchedEffect
+        val saved = container.readingProgressStore.getModeProgress(bookId, targetMode)
+        if (targetMode == SegmentMode.EXPLAIN) {
+            if (segments.isEmpty()) return@LaunchedEffect
+            val targetIdx = when {
+                saved != null && saved.scrollIndex > 0 && saved.scrollIndex in segments.indices -> saved.scrollIndex
+                !saved?.segmentId.isNullOrBlank() -> segments.indexOfFirst { it.id == saved?.segmentId }
+                saved != null -> segments.indexOfFirst { it.pageNumber >= saved.page }
+                else -> -1
+            }
+            if (targetIdx >= 0) {
+                selectedSegmentId = segments[targetIdx].id
+                listState.scrollToItem(targetIdx)
+            }
+            pendingRestoreMode = null
+        } else {
+            if (paragraphs.isEmpty()) return@LaunchedEffect
+            if (!saved?.segmentId.isNullOrBlank()) {
+                selectedSegmentId = saved?.segmentId
+            }
+            val targetIdx = when {
+                saved != null && saved.scrollIndex > 0 && saved.scrollIndex in paragraphs.indices -> saved.scrollIndex
+                saved != null -> paragraphs.indexOfFirst { it.pageNumber >= saved.page }
+                else -> -1
+            }
+            if (targetIdx >= 0) {
+                listState.scrollToItem(targetIdx)
+            }
+            pendingRestoreMode = null
         }
     }
 
@@ -286,9 +354,18 @@ fun ReaderScreen(
         }
     }
 
-    // Periodically save exact audio timestamp so reopening resumes right where you stopped
-    LaunchedEffect(playback.isPlaying, playback.activeSegmentId) {
+    // Periodically save exact audio timestamp ONLY after initial/mode restore finishes
+    LaunchedEffect(playback.isPlaying, playback.activeSegmentId, activeMode, didRestoreBookmark, pendingRestoreMode) {
+        if (!didRestoreBookmark || pendingRestoreMode != null) return@LaunchedEffect
         if (playback.activeSegmentId != null && activeSegment != null) {
+            container.readingProgressStore.saveModeProgress(
+                bookId = bookId,
+                mode = activeMode,
+                page = activeSegment.pageNumber,
+                segmentId = activeSegment.id,
+                scrollIndex = listState.firstVisibleItemIndex,
+                audioPositionMs = playback.positionMs
+            )
             container.database.readingPositionDao().upsert(
                 ReadingPositionEntity(
                     bookId = bookId,
@@ -360,8 +437,18 @@ fun ReaderScreen(
         // Persist reading position only when segment/page changes (not on every sentence tick!)
     }
 
-    LaunchedEffect(activeSegment?.id) {
-        if (activeSegment != null && book != null) {
+    // Never overwrite saved progress before restore finishes!
+    LaunchedEffect(activeSegment?.id, activeMode, didRestoreBookmark, pendingRestoreMode) {
+        if (!didRestoreBookmark || pendingRestoreMode != null) return@LaunchedEffect
+        if (activeSegment != null && book != null && playback.activeSegmentId != null) {
+            container.readingProgressStore.saveModeProgress(
+                bookId = bookId,
+                mode = activeMode,
+                page = activeSegment.pageNumber,
+                segmentId = activeSegment.id,
+                scrollIndex = listState.firstVisibleItemIndex,
+                audioPositionMs = playback.positionMs
+            )
             container.database.readingPositionDao().upsert(
                 ReadingPositionEntity(
                     bookId = bookId,
@@ -374,10 +461,45 @@ fun ReaderScreen(
         }
     }
 
-    val currentVisiblePage by remember {
+    val currentVisiblePage by remember(activeMode, paragraphs, segments) {
         derivedStateOf {
             val first = listState.firstVisibleItemIndex
-            paragraphs.getOrNull(first)?.pageNumber ?: activeSegment?.pageNumber ?: 1
+            if (activeMode == SegmentMode.EXPLAIN) {
+                segments.getOrNull(first)?.pageNumber ?: activeSegment?.pageNumber ?: 1
+            } else {
+                paragraphs.getOrNull(first)?.pageNumber ?: activeSegment?.pageNumber ?: 1
+            }
+        }
+    }
+
+    // Persist exact scroll position when leaving the Reader screen
+    DisposableEffect(bookId, activeMode) {
+        onDispose {
+            if (didRestoreBookmark && pendingRestoreMode == null && paragraphs.isNotEmpty()) {
+                container.readingProgressStore.saveModeProgress(
+                    bookId = bookId,
+                    mode = activeMode,
+                    page = currentVisiblePage,
+                    segmentId = activeSegment?.id,
+                    scrollIndex = listState.firstVisibleItemIndex,
+                    audioPositionMs = playback.positionMs
+                )
+            }
+        }
+    }
+
+    // Also save silently whenever the user scrolls to a new page after restore completes
+    LaunchedEffect(currentVisiblePage, activeMode, didRestoreBookmark, pendingRestoreMode) {
+        if (!didRestoreBookmark || pendingRestoreMode != null) return@LaunchedEffect
+        if (paragraphs.isNotEmpty()) {
+            container.readingProgressStore.saveModeProgress(
+                bookId = bookId,
+                mode = activeMode,
+                page = currentVisiblePage,
+                segmentId = activeSegment?.id,
+                scrollIndex = listState.firstVisibleItemIndex,
+                audioPositionMs = playback.positionMs
+            )
         }
     }
 
@@ -431,20 +553,25 @@ fun ReaderScreen(
                         }
                     },
                     actions = {
-                        val isBookmarked = savedPosition?.currentPage == currentVisiblePage && savedPosition != null
+                        val isBookmarked = bookmarks.any { it.page == currentVisiblePage }
                         IconButton(
                             onClick = {
+                                val chapterLabel = paragraphs.firstOrNull { it.pageNumber == currentVisiblePage }
+                                    ?.chapterTitle?.takeIf { it.isNotBlank() }
+                                    ?: "Page $currentVisiblePage"
+                                val (added, updated) = container.readingProgressStore.toggleBookmark(
+                                    bookId = bookId,
+                                    page = currentVisiblePage,
+                                    mode = activeMode,
+                                    label = chapterLabel,
+                                    segmentId = activeSegment?.id
+                                )
+                                bookmarks = updated
                                 scope.launch {
-                                    container.database.readingPositionDao().upsert(
-                                        ReadingPositionEntity(
-                                            bookId = bookId,
-                                            currentPage = currentVisiblePage,
-                                            currentSegmentId = activeSegment?.id,
-                                            audioPositionMs = playback.positionMs,
-                                            updatedAt = System.currentTimeMillis()
-                                        )
+                                    snackbarHostState.showSnackbar(
+                                        if (added) "Saved bookmark on page $currentVisiblePage (Chapters → Bookmarks)"
+                                        else "Removed bookmark on page $currentVisiblePage."
                                     )
-                                    snackbarHostState.showSnackbar("Bookmarked page $currentVisiblePage & voice position.")
                                 }
                             }
                         ) {
@@ -653,9 +780,20 @@ fun ReaderScreen(
                                 .weight(1f)
                                 .clickable {
                                     if (activeMode != mode) {
+                                        // Save current mode's exact position (including scroll index) BEFORE switching
+                                        container.readingProgressStore.saveModeProgress(
+                                            bookId = bookId,
+                                            mode = activeMode,
+                                            page = currentVisiblePage,
+                                            segmentId = activeSegment?.id,
+                                            scrollIndex = listState.firstVisibleItemIndex,
+                                            audioPositionMs = playback.positionMs
+                                        )
                                         container.playerController.clearAndStop()
+                                        val savedTarget = container.readingProgressStore.getModeProgress(bookId, mode)
+                                        selectedSegmentId = savedTarget?.segmentId
+                                        pendingRestoreMode = mode
                                         activeMode = mode
-                                        selectedSegmentId = null
                                         autoScrollPaused = false
                                     }
                                 }
@@ -998,10 +1136,172 @@ fun ReaderScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
-                LazyColumn(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surfaceElevated)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        0 to "Chapters (${chapterEntries.size})",
+                        1 to "Bookmarks (${bookmarks.size})"
+                    ).forEach { (tabIdx, label) ->
+                        val selected = chaptersSheetTab == tabIdx
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (selected) palette.surface else Color.Transparent,
+                            shadowElevation = if (selected) 1.dp else 0.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { chaptersSheetTab = tabIdx }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) palette.accent else palette.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                if (chaptersSheetTab == 1) {
+                    if (bookmarks.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BookmarkBorder,
+                                    contentDescription = null,
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "No bookmarks yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = "Tap the bookmark icon at the top while reading to save a page.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(300.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            itemsIndexed(bookmarks, key = { _, bm -> "bm_${bm.page}" }) { _, bm ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            showChaptersSheet = false
+                                            autoScrollPaused = true
+                                            val targetMode = runCatching { SegmentMode.valueOf(bm.mode) }
+                                                .getOrDefault(activeMode)
+                                            scope.launch {
+                                                if (activeMode != targetMode) {
+                                                    container.readingProgressStore.saveModeProgress(
+                                                        bookId = bookId,
+                                                        mode = activeMode,
+                                                        page = currentVisiblePage,
+                                                        segmentId = activeSegment?.id,
+                                                        scrollIndex = listState.firstVisibleItemIndex,
+                                                        audioPositionMs = playback.positionMs
+                                                    )
+                                                    container.readingProgressStore.saveModeProgress(
+                                                        bookId = bookId,
+                                                        mode = targetMode,
+                                                        page = bm.page,
+                                                        segmentId = bm.segmentId,
+                                                        scrollIndex = -1,
+                                                        audioPositionMs = 0L
+                                                    )
+                                                    container.playerController.clearAndStop()
+                                                    pendingRestoreMode = targetMode
+                                                    activeMode = targetMode
+                                                } else if (activeMode == SegmentMode.READ_ALOUD) {
+                                                    val idx = paragraphs.indexOfFirst { it.pageNumber >= bm.page }
+                                                    if (idx >= 0) listState.scrollToItem(idx)
+                                                } else {
+                                                    val idx = segments.indexOfFirst { it.pageNumber >= bm.page }
+                                                    if (idx >= 0) {
+                                                        selectedSegmentId = segments[idx].id
+                                                        listState.scrollToItem(idx)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Bookmark,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = bm.label,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Page ${bm.page} • ${if (bm.mode == SegmentMode.EXPLAIN.name) "Explain" else "Read Aloud"}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textMuted
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            bookmarks = container.readingProgressStore.removeBookmark(bookId, bm.page)
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete bookmark",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     itemsIndexed(chapterEntries, key = { _, item -> item.first }) { _, entry ->
@@ -1162,8 +1462,10 @@ fun ReaderScreen(
     }
 
     if (showAppearanceSheet) {
+        val appearanceSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAppearanceSheet = false },
+            sheetState = appearanceSheetState,
             containerColor = palette.surface
         ) {
             AppearanceControls(
@@ -1641,8 +1943,13 @@ private fun SlimPlayerBar(
     val speedOptions = remember { listOf(0.75f, 0.9f, 1.0f, 1.15f, 1.25f, 1.5f, 1.75f, 2.0f) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
+        val animatedProgress by animateFloatAsState(
+            targetValue = progress.coerceIn(0f, 1f),
+            animationSpec = tween(durationMillis = MotionTokens.DURATION_FAST, easing = MotionTokens.EaseOutQuint),
+            label = "audioProgress"
+        )
         LinearProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
+            progress = { animatedProgress },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(2.5.dp),
@@ -1672,20 +1979,39 @@ private fun SlimPlayerBar(
                     )
                 }
                 Spacer(modifier = Modifier.width(2.dp))
+                val playInteraction = remember { MutableInteractionSource() }
                 Surface(
                     shape = CircleShape,
                     color = if (hasAudio) palette.accent else palette.surfaceElevated,
                     modifier = Modifier
                         .size(44.dp)
-                        .clickable(onClick = onPlayPause)
+                        .pressScale(playInteraction, pressedScale = 0.90f)
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = null,
+                            onClick = onPlayPause
+                        )
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = if (hasAudio) palette.surface else palette.textPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        AnimatedContent(
+                            targetState = isPlaying,
+                            transitionSpec = {
+                                (scaleIn(initialScale = 0.72f, animationSpec = tween(MotionTokens.DURATION_FAST)) +
+                                    fadeIn(tween(MotionTokens.DURATION_FAST)))
+                                    .togetherWith(
+                                        scaleOut(targetScale = 0.72f, animationSpec = tween(120)) +
+                                            fadeOut(tween(120))
+                                    )
+                            },
+                            label = "playPauseMorph"
+                        ) { playing ->
+                            Icon(
+                                imageVector = if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = if (playing) "Pause" else "Play",
+                                tint = if (hasAudio) palette.surface else palette.textPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.width(2.dp))
@@ -1821,7 +2147,9 @@ private fun AppearanceControls(
             shape = RoundedCornerShape(12.dp),
             color = palette.background,
             border = androidx.compose.foundation.BorderStroke(1.dp, palette.divider),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(98.dp)
         ) {
             Text(
                 text = "Rain tapped gently against the window as Julian unlocked the brass bell above the door.",

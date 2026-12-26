@@ -64,26 +64,45 @@ data class ReaderPalette(
     val danger: Color
 )
 
-// Warm ivory paper — calm, editorial, zero harsh glare
+// Soft black & charcoal grey + signature logo purple (default flagship dark mode)
+val DarkReaderPalette = ReaderPalette(
+    mode = ReaderThemeMode.DARK,
+    background = Color(0xFF0E0F12),
+    surface = Color(0xFF16181D),
+    surfaceElevated = Color(0xFF1F2229),
+    textPrimary = Color(0xFFECEEF2),
+    textSecondary = Color(0xFF9EA4B0),
+    textMuted = Color(0xFF6B7280),
+    accent = Color(0xFF9B6BFF),
+    accentSoft = Color(0xFF231B36),
+    highlightFill = Color(0xFF211A33),
+    highlightBar = Color(0xFF9B6BFF),
+    divider = Color(0xFF282C35),
+    success = Color(0xFF4ADE80),
+    warning = Color(0xFFFBBF24),
+    danger = Color(0xFFF87171)
+)
+
+// Crisp soft light paper + complementary logo purple accent
 val LightReaderPalette = ReaderPalette(
     mode = ReaderThemeMode.LIGHT,
-    background = Color(0xFFFAF9F7),
+    background = Color(0xFFF8F7FA),
     surface = Color(0xFFFFFFFF),
-    surfaceElevated = Color(0xFFF2F1EE),
-    textPrimary = Color(0xFF19191B),
-    textSecondary = Color(0xFF55555E),
-    textMuted = Color(0xFF8C8C96),
-    accent = Color(0xFF2B59C3),
-    accentSoft = Color(0xFFEAF0FC),
-    highlightFill = Color(0xFFE8EFFC),
-    highlightBar = Color(0xFF2B59C3),
-    divider = Color(0xFFE8E6E1),
+    surfaceElevated = Color(0xFFF1EFF5),
+    textPrimary = Color(0xFF18181B),
+    textSecondary = Color(0xFF52525B),
+    textMuted = Color(0xFF8A8A96),
+    accent = Color(0xFF6D3FE0),
+    accentSoft = Color(0xFFEFE9FC),
+    highlightFill = Color(0xFFECE5FC),
+    highlightBar = Color(0xFF6D3FE0),
+    divider = Color(0xFFE4E2EA),
     success = Color(0xFF1F7A4D),
     warning = Color(0xFFB4690E),
     danger = Color(0xFFC0392B)
 )
 
-// Classic book-page sepia — balanced low-contrast warmth
+// Warm book-page sepia + muted plum-purple harmony
 val SepiaReaderPalette = ReaderPalette(
     mode = ReaderThemeMode.SEPIA,
     background = Color(0xFFF4EFE6),
@@ -92,39 +111,20 @@ val SepiaReaderPalette = ReaderPalette(
     textPrimary = Color(0xFF2A241E),
     textSecondary = Color(0xFF635648),
     textMuted = Color(0xFF948576),
-    accent = Color(0xFF7D5333),
-    accentSoft = Color(0xFFECE0D3),
-    highlightFill = Color(0xFFE8DCCA),
-    highlightBar = Color(0xFF8D603D),
+    accent = Color(0xFF734A9E),
+    accentSoft = Color(0xFFECE3F2),
+    highlightFill = Color(0xFFE8DFEE),
+    highlightBar = Color(0xFF734A9E),
     divider = Color(0xFFE0D5C5),
     success = Color(0xFF2F6946),
     warning = Color(0xFFA55E0B),
     danger = Color(0xFFA6342B)
 )
 
-// True OLED pitch black — crisp slate-blue accent, zero muddy yellow cast
-val DarkReaderPalette = ReaderPalette(
-    mode = ReaderThemeMode.DARK,
-    background = Color(0xFF000000),
-    surface = Color(0xFF0D0F13),
-    surfaceElevated = Color(0xFF161920),
-    textPrimary = Color(0xFFE8ECF2),
-    textSecondary = Color(0xFF9CA5B4),
-    textMuted = Color(0xFF636C7D),
-    accent = Color(0xFF7DA2F5),
-    accentSoft = Color(0xFF141E33),
-    highlightFill = Color(0xFF18243B),
-    highlightBar = Color(0xFF7DA2F5),
-    divider = Color(0xFF1C2028),
-    success = Color(0xFF56C288),
-    warning = Color(0xFFE0A458),
-    danger = Color(0xFFEF6B6B)
-)
+val LocalReaderPalette = staticCompositionLocalOf { DarkReaderPalette }
 
 fun paletteFor(mode: ReaderThemeMode): ReaderPalette = when (mode) {
     ReaderThemeMode.LIGHT -> LightReaderPalette
     ReaderThemeMode.SEPIA -> SepiaReaderPalette
     ReaderThemeMode.DARK -> DarkReaderPalette
 }
-
-val LocalReaderPalette = staticCompositionLocalOf { DarkReaderPalette }

@@ -4,6 +4,7 @@ import android.content.Context
 import jai.novel.explainer.core.database.AppDatabase
 import jai.novel.explainer.core.database.VoiceEngineType
 import jai.novel.explainer.core.prefs.ReaderSettings
+import jai.novel.explainer.core.prefs.ReadingProgressStore
 import jai.novel.explainer.core.prefs.UserPreferences
 import jai.novel.explainer.core.quota.UsageQuotaManager
 import jai.novel.explainer.core.security.KeystoreSecretStore
@@ -24,6 +25,7 @@ class AppContainer(context: Context) {
     val database: AppDatabase = AppDatabase.getInstance(context)
     val secretStore: KeystoreSecretStore = KeystoreSecretStore(context)
     val preferences: UserPreferences = UserPreferences(context)
+    val readingProgressStore: ReadingProgressStore = ReadingProgressStore(context)
     val quotaManager: UsageQuotaManager = UsageQuotaManager(database.usageCounterDao())
     val geminiClient: GeminiClient = GeminiClient(quotaManager)
     val novelAnalyzer: NovelAnalyzer = NovelAnalyzer(database, geminiClient)

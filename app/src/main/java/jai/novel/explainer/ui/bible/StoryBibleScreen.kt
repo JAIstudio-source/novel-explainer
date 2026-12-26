@@ -254,7 +254,10 @@ fun StoryBibleScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(visibleEntries, key = { it.id }) { entry ->
-                        StoryBibleCard(entry = entry)
+                        StoryBibleCard(
+                            entry = entry,
+                            modifier = Modifier.animateItem()
+                        )
                     }
                     item { Spacer(modifier = Modifier.height(20.dp)) }
                 }
@@ -284,12 +287,15 @@ private fun BibleChip(
 }
 
 @Composable
-private fun StoryBibleCard(entry: StoryBibleEntryEntity) {
+private fun StoryBibleCard(
+    entry: StoryBibleEntryEntity,
+    modifier: Modifier = Modifier
+) {
     val palette = LocalReaderPalette.current
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

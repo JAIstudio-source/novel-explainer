@@ -3,8 +3,12 @@ package jai.novel.explainer.ui.library
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,7 +75,10 @@ import jai.novel.explainer.core.database.AnalysisStatus
 import jai.novel.explainer.core.database.BookCardStats
 import jai.novel.explainer.core.database.BookEntity
 import jai.novel.explainer.core.database.SegmentMode
+import jai.novel.explainer.ui.components.BookCoverImage
 import jai.novel.explainer.ui.theme.LocalReaderPalette
+import jai.novel.explainer.ui.theme.MotionTokens
+import jai.novel.explainer.ui.theme.pressScale
 import jai.novel.explainer.work.BookPreparationProgress
 import jai.novel.explainer.work.PrepPhase
 import jai.novel.explainer.work.PreparationScheduler
@@ -91,6 +100,7 @@ fun LibraryScreen(
     val books by container.database.bookDao().observeAll().collectAsState(initial = emptyList())
     var isImporting by remember { mutableStateOf(false) }
     var pendingBackupBookId by remember { mutableStateOf<String?>(null) }
+    var selectedFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Sample/PDF, 2 = Bookmarked
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -148,7 +158,36 @@ fun LibraryScreen(
 
     Scaffold(
         containerColor = palette.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = 80.dp)) },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    bookPicker.launch(
+                        arrayOf(
+                            "application/epub+zip",
+                            "application/pdf",
+                            "application/octet-stream"
+                        )
+                    )
+                },
+                shape = CircleShape,
+                containerColor = palette.accent,
+                contentColor = palette.background,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 0.dp,
+                    pressedElevation = 0.dp
+                ),
+                modifier = Modifier
+                    .padding(bottom = 84.dp)
+                    .size(56.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Import EPUB or PDF",
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -185,10 +224,55 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 160.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
+            item(key = "filter_pills") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.surface)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        0 to "All (${books.size})",
+                        1 to "PDF / EPUB",
+                        2 to "Bookmarked"
+                    ).forEach { (idx, label) ->
+                        val selected = selectedFilter == idx
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) palette.accentSoft else palette.surfaceElevated.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) palette.accent else palette.divider
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedFilter = idx }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) palette.accent else palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "action_header") {
                 ActionHeaderCard(
                     isImporting = isImporting,
                     hasSample = books.any { it.isSample },
@@ -217,20 +301,27 @@ fun LibraryScreen(
                 )
             }
 
-            if (books.isEmpty()) {
+            val filteredBooks = books.filter { book ->
+                when (selectedFilter) {
+                    2 -> container.readingProgressStore.getBookmarks(book.id).isNotEmpty()
+                    else -> true
+                }
+            }
+
+            if (filteredBooks.isEmpty()) {
                 item {
                     EmptyLibraryCard()
                 }
             } else {
                 item {
                     Text(
-                        text = "YOUR SHELF",
+                        text = if (selectedFilter == 2) "BOOKMARKED" else "YOUR SHELF",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textMuted,
-                        modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
                     )
                 }
-                items(books, key = { it.id }) { book ->
+                items(filteredBooks, key = { it.id }) { book ->
                     val stats by container.database.segmentDao()
                         .observeBookCardStats(book.id)
                         .collectAsState(initial = BookCardStats())
@@ -240,6 +331,7 @@ fun LibraryScreen(
 
                     BookCard(
                         book = book,
+                        modifier = Modifier.animateItem(),
                         explainedPages = stats.explainedPages,
                         audioReadyPages = stats.explainAudioPages,
                         readAloudReadyPages = stats.readAloudAudioPages,
@@ -426,6 +518,7 @@ private fun EmptyLibraryCard() {
 @Composable
 private fun BookCard(
     book: BookEntity,
+    modifier: Modifier = Modifier,
     explainedPages: Int,
     audioReadyPages: Int,
     readAloudReadyPages: Int,
@@ -441,39 +534,45 @@ private fun BookCard(
     onDelete: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
-    val progress = when {
+    val cardInteraction = remember { MutableInteractionSource() }
+    val rawProgress = when {
         liveProgress != null && liveProgress.isActive && liveProgress.total > 0 -> liveProgress.fraction
         book.totalPages > 0 -> maxOf(audioReadyPages, readAloudReadyPages).toFloat() / book.totalPages
         else -> 0f
     }
+    val progress by animateFloatAsState(
+        targetValue = rawProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = MotionTokens.DURATION_MEDIUM, easing = MotionTokens.EaseOutQuint),
+        label = "bookProgress"
+    )
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.surface,
-        modifier = Modifier
+        border = BorderStroke(1.dp, palette.divider),
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .pressScale(cardInteraction, pressedScale = 0.98f)
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                onClick = onOpen
+            )
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 44.dp, height = 60.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = book.title.take(1).uppercase(),
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.accent,
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                }
+                BookCoverImage(
+                    bookId = book.id,
+                    title = book.title,
+                    sourcePath = book.sourcePath,
+                    format = book.format,
+                    width = 56.dp,
+                    height = 80.dp,
+                    cornerRadius = 10.dp
+                )
 
                 Spacer(modifier = Modifier.width(14.dp))
 
