@@ -296,7 +296,7 @@ class SynthesizeAudioWorker(
             .map { it.id }
             .toSet()
         val paragraphs = container.database.paragraphDao().getRange(bookId, startPage, endPage)
-            .filter { it.isExplainable }
+            .filter { it.text.any { ch -> ch.isLetterOrDigit() } }
 
         container.progressStore.update(
             BookPreparationProgress(

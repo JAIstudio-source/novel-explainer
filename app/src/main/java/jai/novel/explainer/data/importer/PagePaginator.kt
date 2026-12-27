@@ -35,7 +35,7 @@ object PagePaginator {
                     pageNumber = currentPage,
                     text = paragraphText,
                     wordCount = words,
-                    isExplainable = words >= 3
+                    isExplainable = words >= 1
                 )
                 wordsOnCurrentPage += words
             }

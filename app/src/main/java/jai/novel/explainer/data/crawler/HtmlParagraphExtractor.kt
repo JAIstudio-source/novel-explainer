@@ -40,8 +40,28 @@ object HtmlParagraphExtractor {
                 .split(Regex("\n+"))
         }
 
-        return rawParagraphs
+        val cleaned = rawParagraphs
             .map { TextCleaner.cleanParagraph(it) }
             .filter { it.isNotBlank() && it.length > 1 }
+
+        // Merge orphaned 1-2 word fragments that don't end with sentence/quote punctuation
+        // (common artifact when web novels split a sentence across broken <p> or <br> tags).
+        val merged = mutableListOf<String>()
+        val sentenceEnders = setOf('.', '!', '?', '…', '"', '\'', '”', '’', ':', ']')
+        var i = 0
+        while (i < cleaned.size) {
+            var current = cleaned[i]
+            while (i + 1 < cleaned.size &&
+                TextCleaner.countWords(current) <= 2 &&
+                current.lastOrNull() !in sentenceEnders &&
+                !current.startsWith("Chapter ", ignoreCase = true)
+            ) {
+                i++
+                current = "$current ${cleaned[i]}"
+            }
+            merged += current
+            i++
+        }
+        return merged
     }
 }

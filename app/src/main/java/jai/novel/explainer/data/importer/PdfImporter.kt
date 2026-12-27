@@ -114,7 +114,7 @@ class PdfImporter(
                         pageNumber = pdfPageNumber,
                         text = text,
                         wordCount = wordCount,
-                        isExplainable = !isHeading && wordCount >= 3
+                        isExplainable = !isHeading && wordCount >= 1
                     )
                     totalWords += wordCount
                     maxSeenPage = pdfPageNumber

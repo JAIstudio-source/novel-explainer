@@ -198,8 +198,17 @@ fun ReaderScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
-    var showAudioControls by remember { mutableStateOf(false) }
+    var showAudioControls by remember {
+        mutableStateOf(playback.activeBookId == bookId && playback.activeSegmentId != null)
+    }
     var showVoiceDownloadDialog by remember { mutableStateOf(false) }
+
+    // Keep audio controls visible whenever returning to a book that has active audio
+    LaunchedEffect(playback.activeBookId, playback.activeSegmentId, bookId) {
+        if (playback.activeBookId == bookId && playback.activeSegmentId != null) {
+            showAudioControls = true
+        }
+    }
     var sleepTimerMinutes by remember { mutableStateOf(0) }
     var autoScrollPaused by remember { mutableStateOf(false) }
     var isFullScreen by remember { mutableStateOf(false) }
@@ -281,25 +290,26 @@ fun ReaderScreen(
             }
             if (activeMode == SegmentMode.READ_ALOUD) {
                 val targetIdx = when {
-                    savedIdx in paragraphs.indices -> savedIdx
+                    savedIdx > 0 && savedIdx in paragraphs.indices -> savedIdx
                     targetPage != null && targetPage > 1 -> paragraphs.indexOfFirst { it.pageNumber >= targetPage }
                     else -> -1
                 }
                 if (targetIdx >= 0) {
-                    listState.scrollToItem(targetIdx)
+                    listState.scrollToItem(targetIdx.coerceIn(0, paragraphs.lastIndex))
                 }
+                didRestoreBookmark = true
             } else if (segments.isNotEmpty()) {
                 val targetIdx = when {
-                    savedIdx in segments.indices -> savedIdx
+                    savedIdx > 0 && savedIdx in segments.indices -> savedIdx
                     !targetSegId.isNullOrBlank() -> segments.indexOfFirst { it.id == targetSegId }
                     targetPage != null && targetPage > 1 -> segments.indexOfFirst { it.pageNumber >= targetPage }
                     else -> -1
                 }
                 if (targetIdx >= 0) {
-                    listState.scrollToItem(targetIdx)
+                    listState.scrollToItem(targetIdx.coerceIn(0, segments.lastIndex))
                 }
+                didRestoreBookmark = true
             }
-            didRestoreBookmark = true
         }
     }
 
@@ -338,21 +348,34 @@ fun ReaderScreen(
         }
     }
 
-    // Live queue appending & auto-resume: as soon as newly generated audio files arrive in Room,
-    // append them directly to ExoPlayer. If playback ended waiting for the next paragraph,
-    // resume automatically without requiring the user to tap Play again!
+    // Live queue appending & auto-play: as soon as newly generated audio files arrive in Room,
+    // either start playback immediately (first tap!) or append to the active ExoPlayer queue.
     val readySegments = remember(segments) {
         segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
     }
-    LaunchedEffect(readySegments.size, activeMode, book?.title) {
+    LaunchedEffect(readySegments.size, activeMode, book?.title, isWaitingForNextAudio) {
         if (readySegments.isNotEmpty() && (playback.isPlaying || playback.activeSegmentId != null || isWaitingForNextAudio)) {
-            val shouldResume = isWaitingForNextAudio || playback.ended
-            container.playerController.appendNewSegmentsAndAutoResume(
-                bookTitle = book?.title ?: "Novel",
-                readySegments = readySegments,
-                waitingToContinue = shouldResume
-            )
-            if (shouldResume) isWaitingForNextAudio = false
+            if (playback.activeSegmentId == null && isWaitingForNextAudio) {
+                val resumeMs = if (savedPosition?.currentSegmentId == activeSegment?.id) {
+                    savedPosition?.audioPositionMs ?: 0L
+                } else 0L
+                container.playerController.loadQueueAndPlay(
+                    bookTitle = book?.title ?: "Novel",
+                    segments = readySegments,
+                    startSegmentId = activeSegment?.id ?: readySegments.first().id,
+                    speed = settings.playbackSpeed,
+                    startPositionMs = resumeMs
+                )
+                isWaitingForNextAudio = false
+            } else {
+                val shouldResume = isWaitingForNextAudio || playback.ended
+                container.playerController.appendNewSegmentsAndAutoResume(
+                    bookTitle = book?.title ?: "Novel",
+                    readySegments = readySegments,
+                    waitingToContinue = shouldResume
+                )
+                if (shouldResume) isWaitingForNextAudio = false
+            }
         }
     }
     LaunchedEffect(playback.ended, readySegments.size, segments.size) {
@@ -694,15 +717,18 @@ fun ReaderScreen(
                                         container.kokoroModelManager.getInstalledModelIds().isEmpty()
                                     if (needsOnDeviceModel) {
                                         showVoiceDownloadDialog = true
-                                    } else if (activeMode == SegmentMode.READ_ALOUD) {
-                                        PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("Generating full-story voiceover first (0 Gemini quota)…")
-                                        }
                                     } else {
-                                        PreparationScheduler.enqueueBookPreparation(context, bookId)
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("Preparing explanations & voice audio first…")
+                                        isWaitingForNextAudio = true
+                                        if (activeMode == SegmentMode.READ_ALOUD) {
+                                            PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Generating audio — playback will start automatically…")
+                                            }
+                                        } else {
+                                            PreparationScheduler.enqueueBookPreparation(context, bookId)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Preparing explanations & audio — will auto-play…")
+                                            }
                                         }
                                     }
                                 } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
@@ -737,7 +763,7 @@ fun ReaderScreen(
                     }
                 }
 
-                // Clean, minimal reading scrubber & toolbar (inspired by reference screenshot)
+                // Clean, minimal reading scrubber (hidden while audio controls are open)
                 HorizontalDivider(color = palette.divider)
                 val totalPagesSafe = (book?.totalPages ?: 1).coerceAtLeast(1)
                 val pct = ((currentVisiblePage.toFloat() / totalPagesSafe) * 100f).toInt().coerceIn(0, 100)
@@ -746,41 +772,49 @@ fun ReaderScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    AnimatedVisibility(
+                        visible = !showAudioControls,
+                        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
                     ) {
-                        Text(
-                            text = "$currentVisiblePage / $totalPagesSafe",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textMuted
-                        )
-                        Text(
-                            text = "$pct%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textMuted
-                        )
-                    }
-                    Slider(
-                        value = currentVisiblePage.toFloat().coerceIn(1f, totalPagesSafe.toFloat()),
-                        onValueChange = { target ->
-                            val targetPage = target.toInt().coerceIn(1, totalPagesSafe)
-                            val targetIdx = paragraphs.indexOfFirst { it.pageNumber >= targetPage }
-                            if (targetIdx >= 0) {
-                                scope.launch { listState.scrollToItem(targetIdx) }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "$currentVisiblePage / $totalPagesSafe",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted
+                                )
                             }
-                        },
-                        valueRange = 1f..totalPagesSafe.toFloat().coerceAtLeast(2f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = palette.accent,
-                            activeTrackColor = palette.accent,
-                            inactiveTrackColor = palette.surfaceElevated
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(26.dp)
-                    )
+                            Slider(
+                                value = currentVisiblePage.toFloat().coerceIn(1f, totalPagesSafe.toFloat()),
+                                onValueChange = { target ->
+                                    val targetPage = target.toInt().coerceIn(1, totalPagesSafe)
+                                    val targetIdx = paragraphs.indexOfFirst { it.pageNumber >= targetPage }
+                                    if (targetIdx >= 0) {
+                                        scope.launch { listState.scrollToItem(targetIdx) }
+                                    }
+                                },
+                                valueRange = 1f..totalPagesSafe.toFloat().coerceAtLeast(2f),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.accent,
+                                    activeTrackColor = palette.accent,
+                                    inactiveTrackColor = palette.surfaceElevated
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -798,7 +832,30 @@ fun ReaderScreen(
                             icon = Icons.Outlined.Headphones,
                             label = "Audio",
                             active = showAudioControls || playback.isPlaying,
-                            onClick = { showAudioControls = !showAudioControls }
+                            onClick = {
+                                val opening = !showAudioControls
+                                showAudioControls = opening
+                                if (opening && readySegments.isEmpty() && liveProgress?.isActive != true) {
+                                    val needsOnDeviceModel = settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
+                                        container.kokoroModelManager.getInstalledModelIds().isEmpty()
+                                    if (needsOnDeviceModel) {
+                                        showVoiceDownloadDialog = true
+                                    } else {
+                                        isWaitingForNextAudio = true
+                                        if (activeMode == SegmentMode.READ_ALOUD) {
+                                            PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Generating audio — playback will start automatically…")
+                                            }
+                                        } else {
+                                            PreparationScheduler.enqueueBookPreparation(context, bookId)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Preparing explanations & audio — will auto-play…")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         )
                         ReaderBottomAction(
                             icon = Icons.Outlined.Fullscreen,
@@ -1432,6 +1489,7 @@ fun ReaderScreen(
             onDismiss = { showVoiceDownloadDialog = false },
             onModelReady = { _ ->
                 showVoiceDownloadDialog = false
+                isWaitingForNextAudio = true
                 if (activeMode == SegmentMode.READ_ALOUD) {
                     PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
                     scope.launch {
@@ -2435,10 +2493,12 @@ private fun ReaderFastScrollbar(
                         .offset { IntOffset(-38, activeThumbY.roundToInt()) }
                 ) {
                     Text(
-                        text = "Page $activePagePreview/$totalPages",
+                        text = "$activePagePreview",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.surface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }

@@ -316,7 +316,7 @@ fun AppNavHost(container: AppContainer) {
                             IconButton(
                                 onClick = { container.playerController.togglePlayPause() },
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(30.dp)
                                     .clip(CircleShape)
                                     .background(palette.accent)
                             ) {
@@ -324,7 +324,7 @@ fun AppNavHost(container: AppContainer) {
                                     imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (playback.isPlaying) "Pause" else "Play",
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             Spacer(Modifier.width(4.dp))
