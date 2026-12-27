@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Pause
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +85,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -103,6 +107,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
@@ -193,6 +198,8 @@ fun ReaderScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var showAudioControls by remember { mutableStateOf(false) }
+    var showVoiceDownloadDialog by remember { mutableStateOf(false) }
     var sleepTimerMinutes by remember { mutableStateOf(0) }
     var autoScrollPaused by remember { mutableStateOf(false) }
     var isFullScreen by remember { mutableStateOf(false) }
@@ -590,27 +597,6 @@ fun ReaderScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { showChaptersSheet = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.FormatListBulleted,
-                                contentDescription = "Chapters",
-                                tint = palette.textPrimary
-                            )
-                        }
-                        IconButton(onClick = { isFullScreen = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Fullscreen,
-                                contentDescription = "Full screen",
-                                tint = palette.textPrimary
-                            )
-                        }
-                        IconButton(onClick = { showAppearanceSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.TextFields,
-                                contentDescription = "Appearance",
-                                tint = palette.textPrimary
-                            )
-                        }
                     }
                 )
             }
@@ -627,121 +613,207 @@ fun ReaderScreen(
                     .background(palette.surface)
                     .navigationBarsPadding()
             ) {
-                // Live background generation progress banner with Cancel button
-                if (liveProgress != null && liveProgress!!.phase != PrepPhase.IDLE) {
-                    LiveGenerationBanner(
-                        progress = liveProgress!!,
-                        onCancel = {
-                            PreparationScheduler.cancelBookWork(context, bookId)
-                            container.progressStore.update(
-                                BookPreparationProgress(
-                                    bookId = bookId,
-                                    mode = activeMode,
-                                    phase = PrepPhase.PAUSED_OR_ERROR,
-                                    current = liveProgress!!.current,
-                                    total = liveProgress!!.total,
-                                    detail = "Generation cancelled.",
-                                    isActive = false
-                                )
+                // Compact single-line pill ONLY while background generation is actively running (zero clutter when idle/done)
+                val activeProg = liveProgress
+                if (activeProg != null && activeProg.isActive) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.accentSoft,
+                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
                             )
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Cancelled background generation.")
-                            }
-                        },
-                        onDismiss = { container.progressStore.clear(bookId) }
-                    )
-                }
-
-                HorizontalDivider(color = palette.divider)
-
-                // Collapsible preview panel only in Read Aloud mode (Explain mode has its own dedicated feed/empty state)
-                if (activeMode == SegmentMode.READ_ALOUD) {
-                    ExplanationPanel(
-                        mode = activeMode,
-                        expanded = explanationExpanded,
-                        onToggle = { explanationExpanded = !explanationExpanded },
-                        activeSegment = activeSegment,
-                        onPrepareBook = {
-                            if (activeMode == SegmentMode.READ_ALOUD) {
-                                PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Generating full-story voiceover (0 Gemini quota)…")
-                                }
-                            } else {
-                                PreparationScheduler.enqueueBookPreparation(context, bookId)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Started Story Bible & explanation prep.")
-                                }
-                            }
-                        },
-                        onOpenSettings = onOpenSettings
-                    )
-                }
-
-                HorizontalDivider(color = palette.divider)
-
-                // Slim persistent player bar with -5s/+5s and pitch-preserving speaking speed
-                SlimPlayerBar(
-                    isPlaying = playback.isPlaying,
-                    hasAudio = segments.any { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() },
-                    speed = playback.speed,
-                    progress = if (playback.durationMs > 0L) {
-                        playback.positionMs.toFloat() / playback.durationMs
-                    } else 0f,
-                    onRewind5s = { container.playerController.seekBy(-5_000L) },
-                    onForward5s = { container.playerController.seekBy(5_000L) },
-                    onPrevious = {
-                        if (!playback.isPlaying && activeSegment != null) {
-                            val idx = segments.indexOfFirst { it.id == activeSegment.id }
-                            if (idx > 0) selectedSegmentId = segments[idx - 1].id
-                            autoScrollPaused = false
-                        } else {
-                            container.playerController.previous()
-                        }
-                    },
-                    onPlayPause = {
-                        val readySegments = segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
-                        if (readySegments.isEmpty()) {
-                            if (activeMode == SegmentMode.READ_ALOUD) {
-                                PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Generating full-story voiceover first (0 Gemini quota)…")
-                                }
-                            } else {
-                                PreparationScheduler.enqueueBookPreparation(context, bookId)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Preparing explanations & voice audio first…")
-                                }
-                            }
-                        } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
-                            val resumeMs = if (savedPosition?.currentSegmentId == activeSegment?.id) {
-                                savedPosition?.audioPositionMs ?: 0L
-                            } else 0L
-                            container.playerController.loadQueueAndPlay(
-                                bookTitle = book?.title ?: "Novel",
-                                segments = readySegments,
-                                startSegmentId = activeSegment?.id,
-                                speed = settings.playbackSpeed,
-                                startPositionMs = resumeMs
+                            Text(
+                                text = activeProg.detail.ifBlank { "Generating audio…" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                        } else {
-                            container.playerController.togglePlayPause()
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.danger,
+                                modifier = Modifier
+                                    .clickable {
+                                        PreparationScheduler.cancelBookWork(context, bookId)
+                                        container.progressStore.clear(bookId)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Cancelled background generation.")
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
                         }
-                    },
-                    onNext = {
-                        if (!playback.isPlaying && activeSegment != null) {
-                            val idx = segments.indexOfFirst { it.id == activeSegment.id }
-                            if (idx in 0 until segments.lastIndex) selectedSegmentId = segments[idx + 1].id
-                            autoScrollPaused = false
-                        } else {
-                            container.playerController.next()
-                        }
-                    },
-                    onSelectSpeed = { newSpeed ->
-                        container.playerController.setSpeed(newSpeed)
-                        scope.launch { container.preferences.setPlaybackSpeed(newSpeed) }
                     }
-                )
+                }
+
+                // Audio controls stay visible once opened (stopping/pausing audio does NOT hide them immediately)
+                AnimatedVisibility(
+                    visible = showAudioControls,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = palette.divider)
+                        SlimPlayerBar(
+                            isPlaying = playback.isPlaying,
+                            hasAudio = segments.any { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() },
+                            speed = playback.speed,
+                            progress = if (playback.durationMs > 0L) {
+                                playback.positionMs.toFloat() / playback.durationMs
+                            } else 0f,
+                            onRewind5s = { container.playerController.seekBy(-5_000L) },
+                            onForward5s = { container.playerController.seekBy(5_000L) },
+                            onPrevious = {
+                                if (!playback.isPlaying && activeSegment != null) {
+                                    val idx = segments.indexOfFirst { it.id == activeSegment.id }
+                                    if (idx > 0) selectedSegmentId = segments[idx - 1].id
+                                    autoScrollPaused = false
+                                } else {
+                                    container.playerController.previous()
+                                }
+                            },
+                            onPlayPause = {
+                                showAudioControls = true
+                                val readySegments = segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
+                                if (readySegments.isEmpty()) {
+                                    val needsOnDeviceModel = settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
+                                        container.kokoroModelManager.getInstalledModelIds().isEmpty()
+                                    if (needsOnDeviceModel) {
+                                        showVoiceDownloadDialog = true
+                                    } else if (activeMode == SegmentMode.READ_ALOUD) {
+                                        PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Generating full-story voiceover first (0 Gemini quota)…")
+                                        }
+                                    } else {
+                                        PreparationScheduler.enqueueBookPreparation(context, bookId)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Preparing explanations & voice audio first…")
+                                        }
+                                    }
+                                } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
+                                    val resumeMs = if (savedPosition?.currentSegmentId == activeSegment?.id) {
+                                        savedPosition?.audioPositionMs ?: 0L
+                                    } else 0L
+                                    container.playerController.loadQueueAndPlay(
+                                        bookTitle = book?.title ?: "Novel",
+                                        segments = readySegments,
+                                        startSegmentId = activeSegment?.id,
+                                        speed = settings.playbackSpeed,
+                                        startPositionMs = resumeMs
+                                    )
+                                } else {
+                                    container.playerController.togglePlayPause()
+                                }
+                            },
+                            onNext = {
+                                if (!playback.isPlaying && activeSegment != null) {
+                                    val idx = segments.indexOfFirst { it.id == activeSegment.id }
+                                    if (idx in 0 until segments.lastIndex) selectedSegmentId = segments[idx + 1].id
+                                    autoScrollPaused = false
+                                } else {
+                                    container.playerController.next()
+                                }
+                            },
+                            onSelectSpeed = { newSpeed ->
+                                container.playerController.setSpeed(newSpeed)
+                                scope.launch { container.preferences.setPlaybackSpeed(newSpeed) }
+                            }
+                        )
+                    }
+                }
+
+                // Clean, minimal reading scrubber & toolbar (inspired by reference screenshot)
+                HorizontalDivider(color = palette.divider)
+                val totalPagesSafe = (book?.totalPages ?: 1).coerceAtLeast(1)
+                val pct = ((currentVisiblePage.toFloat() / totalPagesSafe) * 100f).toInt().coerceIn(0, 100)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "$currentVisiblePage / $totalPagesSafe",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                        Text(
+                            text = "$pct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                    Slider(
+                        value = currentVisiblePage.toFloat().coerceIn(1f, totalPagesSafe.toFloat()),
+                        onValueChange = { target ->
+                            val targetPage = target.toInt().coerceIn(1, totalPagesSafe)
+                            val targetIdx = paragraphs.indexOfFirst { it.pageNumber >= targetPage }
+                            if (targetIdx >= 0) {
+                                scope.launch { listState.scrollToItem(targetIdx) }
+                            }
+                        },
+                        valueRange = 1f..totalPagesSafe.toFloat().coerceAtLeast(2f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.accent,
+                            activeTrackColor = palette.accent,
+                            inactiveTrackColor = palette.surfaceElevated
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ReaderBottomAction(
+                            icon = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                            label = "Chapters",
+                            active = false,
+                            onClick = { showChaptersSheet = true }
+                        )
+                        ReaderBottomAction(
+                            icon = Icons.Outlined.Headphones,
+                            label = "Audio",
+                            active = showAudioControls || playback.isPlaying,
+                            onClick = { showAudioControls = !showAudioControls }
+                        )
+                        ReaderBottomAction(
+                            icon = Icons.Outlined.Fullscreen,
+                            label = "Focus",
+                            active = false,
+                            onClick = { isFullScreen = true }
+                        )
+                        ReaderBottomAction(
+                            icon = Icons.Outlined.TextFields,
+                            label = "Display",
+                            active = false,
+                            onClick = { showAppearanceSheet = true }
+                        )
+                    }
+                }
             }
             }
         }
@@ -1352,6 +1424,27 @@ fun ReaderScreen(
                 Spacer(modifier = Modifier.height(14.dp))
             }
         }
+    }
+
+    if (showVoiceDownloadDialog) {
+        VoiceModelDownloadDialog(
+            container = container,
+            onDismiss = { showVoiceDownloadDialog = false },
+            onModelReady = { _ ->
+                showVoiceDownloadDialog = false
+                if (activeMode == SegmentMode.READ_ALOUD) {
+                    PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Voice ready! Generating full-story voiceover…")
+                    }
+                } else {
+                    PreparationScheduler.enqueueBookPreparation(context, bookId)
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Voice ready! Preparing explanations & audio…")
+                    }
+                }
+            }
+        )
     }
 
     if (showOriginalPdf) {
@@ -2351,4 +2444,198 @@ private fun ReaderFastScrollbar(
             }
         }
     }
+}
+
+@Composable
+private fun ReaderBottomAction(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val tint = if (active) palette.accent else palette.textSecondary
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(21.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = tint,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun VoiceModelDownloadDialog(
+    container: AppContainer,
+    onDismiss: () -> Unit,
+    onModelReady: (modelId: String) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val scope = rememberCoroutineScope()
+    val modelState by container.kokoroModelManager.state.collectAsState()
+    val isDownloading = modelState.stage == jai.novel.explainer.data.tts.KokoroDownloadStage.DOWNLOADING ||
+        modelState.stage == jai.novel.explainer.data.tts.KokoroDownloadStage.EXTRACTING
+
+    var chosenModelId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(modelState.stage, chosenModelId) {
+        val target = chosenModelId
+        if (target != null &&
+            modelState.stage == jai.novel.explainer.data.tts.KokoroDownloadStage.READY &&
+            modelState.activeModelId == target
+        ) {
+            container.preferences.setKokoroModel(target)
+            onModelReady(target)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isDownloading) onDismiss() },
+        containerColor = palette.surface,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textSecondary,
+        title = {
+            Text(
+                text = if (isDownloading) "Downloading Voice…" else "Download an Offline Voice",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (isDownloading) {
+                    val activeSpec = jai.novel.explainer.data.tts.VoiceCatalog.modelById(modelState.activeModelId)
+                    Text(
+                        text = "${activeSpec.displayName} — ${modelState.statusMessage}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    if (modelState.totalBytes > 0L && modelState.stage == jai.novel.explainer.data.tts.KokoroDownloadStage.DOWNLOADING) {
+                        LinearProgressIndicator(
+                            progress = { modelState.progressFraction },
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = String.format(
+                                    "%.1f / %.1f MB (%.0f%%)",
+                                    modelState.downloadedMb,
+                                    modelState.totalMb,
+                                    modelState.progressFraction * 100f
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textPrimary
+                            )
+                            if (modelState.speedBytesPerSec > 0L) {
+                                Text(
+                                    text = String.format("%.1f MB/s", modelState.speedMbPerSec),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                    } else {
+                        LinearProgressIndicator(
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Choose a voice model to listen offline right from this page:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    val options = listOf(
+                        Triple(
+                            "vits-piper-en_US-amy-medium",
+                            "Piper Amy (~65 MB)",
+                            "Fastest on phone • slightly robotic"
+                        ),
+                        Triple(
+                            "kokoro-en-v0_19",
+                            "Kokoro English (~300 MB)",
+                            "Slower • very natural storyteller (11 voices)"
+                        )
+                    )
+                    options.forEach { (id, title, subtitle) ->
+                        Surface(
+                            onClick = {
+                                chosenModelId = id
+                                scope.launch {
+                                    container.preferences.setKokoroModel(id)
+                                    container.kokoroModelManager.downloadAndInstall(id)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.surfaceElevated,
+                            border = BorderStroke(1.dp, palette.divider),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (isDownloading) {
+                TextButton(
+                    onClick = {
+                        container.kokoroModelManager.cancelDownload()
+                        chosenModelId = null
+                    }
+                ) {
+                    Text("Cancel", color = palette.danger)
+                }
+            }
+        },
+        dismissButton = {
+            if (!isDownloading) {
+                TextButton(onClick = onDismiss) {
+                    Text("Not now", color = palette.textSecondary)
+                }
+            }
+        }
+    )
 }

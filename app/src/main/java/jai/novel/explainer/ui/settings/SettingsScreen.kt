@@ -1,10 +1,13 @@
 package jai.novel.explainer.ui.settings
 
 import android.media.MediaPlayer
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,19 +18,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,9 +62,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import jai.novel.explainer.AppContainer
 import jai.novel.explainer.core.database.ExplanationPreset
 import jai.novel.explainer.core.database.ReaderThemeMode
@@ -65,6 +77,7 @@ import jai.novel.explainer.core.prefs.ReaderSettings
 import jai.novel.explainer.core.quota.QuotaSnapshot
 import jai.novel.explainer.core.security.KeystoreSecretStore
 import jai.novel.explainer.data.tts.KokoroDownloadStage
+import jai.novel.explainer.data.tts.KokoroVoiceEngine
 import jai.novel.explainer.data.tts.VoiceCatalog
 import jai.novel.explainer.ui.theme.LocalReaderPalette
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +94,7 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -107,6 +121,13 @@ fun SettingsScreen(
     var remoteStatusText by remember { mutableStateOf<String?>(null) }
     var remoteTesting by remember { mutableStateOf(false) }
     var modelInput by remember { mutableStateOf(settings.geminiModel) }
+    var isPreviewing by remember { mutableStateOf(false) }
+    var isPreviewingRemote by remember { mutableStateOf(false) }
+
+    // Expandable sections so technical keys/endpoints stay tidy by default
+    var expandGemini by remember { mutableStateOf(false) }
+    var expandRemoteGpu by remember { mutableStateOf(false) }
+    var expandChirp by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val (gKey, cKey, rToken, kUrl) = withContext(Dispatchers.IO) {
@@ -125,26 +146,32 @@ fun SettingsScreen(
     LaunchedEffect(settings.geminiModel) {
         if (modelInput != settings.geminiModel) modelInput = settings.geminiModel
     }
+    // Keep KokoroModelManager synced with the saved model preference so READY vs Download never disagrees
+    LaunchedEffect(settings.kokoroModelId) {
+        container.kokoroModelManager.selectModel(settings.kokoroModelId)
+    }
+    // Apply saved pitch to active player controller
+    LaunchedEffect(settings.playbackPitch) {
+        container.playerController.setPitch(settings.playbackPitch)
+    }
 
     Scaffold(
         containerColor = palette.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = 80.dp)) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = palette.background,
                     titleContentColor = palette.textPrimary
                 ),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back",
-                            tint = palette.textPrimary
-                        )
-                    }
-                },
-                title = { Text("Settings & Quotas", style = MaterialTheme.typography.headlineSmall) }
+                title = {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                }
             )
         }
     ) { innerPadding ->
@@ -154,10 +181,16 @@ fun SettingsScreen(
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
                 .imePadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 110.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Theme selector (Dark soft-black/purple default, Light, Sepia)
+            // ================================================================
+            // 1. GENERAL (Everyday user settings at the top)
+            // ================================================================
+            item(key = "header_general") {
+                CategoryHeader("GENERAL")
+            }
+
             item(key = "theme_picker") {
                 SectionCard(title = "Theme") {
                     Row(
@@ -190,7 +223,7 @@ fun SettingsScreen(
                                     ),
                                     color = if (selected) palette.accent else palette.textPrimary,
                                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -198,161 +231,429 @@ fun SettingsScreen(
                 }
             }
 
-            // Free-tier quota card
-            item(key = "quota_guards") {
-                SectionCard(title = "Free-Tier Quota Guards") {
-                    QuotaMeter(
-                        label = "Gemini requests today",
-                        used = quota.geminiRequestsToday,
-                        limit = quota.geminiDailyCap.toLong(),
-                        unit = "reqs"
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    QuotaMeter(
-                        label = "Chirp 3: HD chars this month (hard stop)",
-                        used = quota.chirpCharsThisMonth,
-                        limit = quota.chirpMonthlyHardStop,
-                        unit = "chars"
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Finished explanations and audio are saved immediately and never regenerated. HTTP 429 cooldowns persist across restarts.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textMuted
-                    )
-                }
-            }
-
-            // Explanation length presets
             item(key = "explanation_presets") {
-                SectionCard(title = "Explanation Length Preset") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionCard(title = "Explanation Length") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         ExplanationPreset.entries.forEach { preset ->
                             val selected = settings.explanationPreset == preset
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) palette.accentSoft else palette.surfaceElevated,
                                 border = BorderStroke(
-                                    width = if (selected) 1.5.dp else 0.dp,
-                                    color = if (selected) palette.accent else palette.surfaceElevated
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) palette.accent else palette.divider
                                 ),
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1f)
                                     .clickable {
                                         scope.launch { container.preferences.setExplanationPreset(preset) }
                                     }
                             ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = preset.label,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (selected) palette.accent else palette.textPrimary
-                                    )
-                                    Text(
-                                        text = preset.description,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.textSecondary
-                                    )
-                                }
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) palette.accent else palette.textPrimary,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
-                }
-            }
-
-            // Gemini API key (encrypted with Android Keystore)
-            item(key = "gemini_settings") {
-                SectionCard(title = "Gemini Flash-Lite (Keystore Encrypted)") {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Note: Free-tier Gemini prompts may be used by Google to improve its products.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.warning
+                        text = settings.explanationPreset.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = geminiKeyInput,
-                        onValueChange = { geminiKeyInput = it },
-                        label = {
-                            Text(if (hasGeminiKey) "Gemini API Key (Saved • enter to replace)" else "Gemini API Key")
-                        },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = modelInput,
-                        onValueChange = { modelInput = it },
-                        label = { Text("Model ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                if (geminiKeyInput.isNotBlank()) {
-                                    container.secretStore.putSecret(KeystoreSecretStore.KEY_GEMINI_API, geminiKeyInput)
-                                    geminiKeyInput = ""
-                                    hasGeminiKey = true
-                                }
-                                container.preferences.setGeminiModel(modelInput)
-                                snackbarHostState.showSnackbar("Saved Gemini settings securely.")
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accent,
-                            contentColor = palette.surface
-                        )
-                    ) {
-                        Text("Save Gemini Settings")
-                    }
                 }
             }
 
-            // Voice Engine selector (natural neural only)
-            item(key = "voice_engine_selector") {
-                SectionCard(title = "Natural Voice Engine (No Robotic TTS)") {
-                    // Native neural speaking speed (local state during drag; persist once on release)
+            item(key = "voice_preferences") {
+                SectionCard(title = "Voice & Pitch (Kokoro / On-Device)") {
                     var localSynthSpeed by remember(settings.synthesisSpeed) {
-                        androidx.compose.runtime.mutableFloatStateOf(settings.synthesisSpeed)
+                        mutableFloatStateOf(settings.synthesisSpeed)
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    var localPitch by remember(settings.playbackPitch) {
+                        mutableFloatStateOf(settings.playbackPitch)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Speaking speed",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.accentSoft
                         ) {
-                            Text(
-                                text = "Speaking speed (for new audio)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textSecondary
-                            )
                             Text(
                                 text = String.format("%.2fx", localSynthSpeed),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.accent
+                                color = palette.accent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
-                        Slider(
-                            value = localSynthSpeed,
-                            onValueChange = { localSynthSpeed = it },
-                            onValueChangeFinished = {
-                                scope.launch { container.preferences.setSynthesisSpeed(localSynthSpeed) }
-                            },
-                            valueRange = 0.70f..1.30f,
-                            steps = 11
-                        )
+                    }
+                    Slider(
+                        value = localSynthSpeed,
+                        onValueChange = { localSynthSpeed = it },
+                        onValueChangeFinished = {
+                            scope.launch { container.preferences.setSynthesisSpeed(localSynthSpeed) }
+                        },
+                        valueRange = 0.70f..1.30f,
+                        steps = 11
+                    )
+                    Text(
+                        text = "0.85x–0.92x gives a calmer, clearer storyteller pace.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = palette.divider)
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "0.85x–0.92x gives a calmer, clearer storyteller pace naturally inside Kokoro & Chirp 3: HD.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textMuted
+                            text = "Voice pitch (Kokoro & Piper)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (kotlin.math.abs(localPitch - 1.0f) > 0.01f) {
+                                TextButton(
+                                    onClick = {
+                                        localPitch = 1.0f
+                                        container.playerController.setPitch(1.0f)
+                                        scope.launch { container.preferences.setPlaybackPitch(1.0f) }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.accentSoft
+                            ) {
+                                Text(
+                                    text = String.format("%.2fx", localPitch),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Slider(
+                        value = localPitch,
+                        onValueChange = {
+                            localPitch = it
+                            container.playerController.setPitch(it)
+                        },
+                        onValueChangeFinished = {
+                            scope.launch { container.preferences.setPlaybackPitch(localPitch) }
+                        },
+                        valueRange = 0.75f..1.35f,
+                        steps = 11
+                    )
+                    Text(
+                        text = "Lower feels deeper and warmer; higher feels lighter. Applies live to both Kokoro and Piper.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+
+                    if (settings.kokoroModelId.startsWith("kokoro")) {
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = palette.divider)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Kokoro Speaker Voice",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textSecondary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        VoiceDropdownSelector(
+                            selectedVoiceId = settings.kokoroVoiceId,
+                            onSelectVoice = { id -> scope.launch { container.preferences.setKokoroVoice(id) } }
                         )
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+            // ================================================================
+            // 2. OFFLINE VOICE MODELS (Dedicated section)
+            // ================================================================
+            item(key = "header_offline_models") {
+                CategoryHeader("OFFLINE VOICE MODELS")
+            }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            item(key = "offline_models_card") {
+                SectionCard(title = "Downloadable Neural Models") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VoiceCatalog.downloadableModels.forEach { spec ->
+                            val isSelected = settings.kokoroModelId == spec.id
+                            val isInstalled = spec.id in kokoroState.installedModelIds
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) palette.accentSoft else palette.surfaceElevated,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) palette.accent else palette.divider
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch {
+                                            container.preferences.setKokoroModel(spec.id)
+                                            container.kokoroModelManager.selectModel(spec.id)
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = spec.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSelected) palette.accent else palette.textPrimary
+                                        )
+                                        Text(
+                                            text = "${spec.description} • ${spec.approxSizeLabel}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                    if (isInstalled) {
+                                        Text(
+                                            text = "READY",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.success
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val selectedSpec = VoiceCatalog.modelById(settings.kokoroModelId)
+                    val isBusy = kokoroState.stage == KokoroDownloadStage.DOWNLOADING ||
+                        kokoroState.stage == KokoroDownloadStage.EXTRACTING
+                    val isSelectedReady = !isBusy && (
+                        selectedSpec.id in kokoroState.installedModelIds ||
+                            (kokoroState.activeModelId == selectedSpec.id && kokoroState.stage == KokoroDownloadStage.READY)
+                        )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.surfaceElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = selectedSpec.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary
+                                )
+                                val badgeColor = when {
+                                    isSelectedReady -> palette.success
+                                    kokoroState.stage == KokoroDownloadStage.ERROR -> palette.danger
+                                    isBusy -> palette.accent
+                                    else -> palette.textMuted
+                                }
+                                Text(
+                                    text = when {
+                                        isSelectedReady -> "READY"
+                                        kokoroState.stage == KokoroDownloadStage.DOWNLOADING -> "DOWNLOADING"
+                                        kokoroState.stage == KokoroDownloadStage.EXTRACTING -> "EXTRACTING"
+                                        kokoroState.stage == KokoroDownloadStage.ERROR -> "ERROR"
+                                        else -> "NOT INSTALLED"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = badgeColor
+                                )
+                            }
+
+                            Text(
+                                text = if (isSelectedReady) {
+                                    "${selectedSpec.displayName} is installed and ready for offline narration."
+                                } else {
+                                    kokoroState.statusMessage
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (!isSelectedReady && kokoroState.stage == KokoroDownloadStage.ERROR) palette.danger else palette.textSecondary
+                            )
+
+                            if (isBusy) {
+                                if (kokoroState.totalBytes > 0L && kokoroState.stage == KokoroDownloadStage.DOWNLOADING) {
+                                    LinearProgressIndicator(
+                                        progress = { kokoroState.progressFraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(RoundedCornerShape(4.dp)),
+                                        color = palette.accent,
+                                        trackColor = palette.divider
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = String.format(
+                                                "%.1f / %.1f MB (%.0f%%)",
+                                                kokoroState.downloadedMb,
+                                                kokoroState.totalMb,
+                                                kokoroState.progressFraction * 100f
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textPrimary
+                                        )
+                                        if (kokoroState.speedBytesPerSec > 0L) {
+                                            Text(
+                                                text = String.format("%.1f MB/s", kokoroState.speedMbPerSec),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textMuted
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(RoundedCornerShape(4.dp)),
+                                        color = palette.accent,
+                                        trackColor = palette.divider
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { container.kokoroModelManager.cancelDownload() },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Cancel Download")
+                                }
+                            } else if (isSelectedReady) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        enabled = !isPreviewing,
+                                        onClick = {
+                                            isPreviewing = true
+                                            scope.launch {
+                                                val previewFile = File(context.cacheDir, "voice_preview.wav")
+                                                val engine = container.voiceEngine(VoiceEngineType.KOKORO_ON_DEVICE, settings)
+                                                val sampleText = "Rain tapped gently against the leaded window of Harrow and Sons."
+                                                engine.synthesize(sampleText, previewFile, settings.kokoroVoiceId)
+                                                    .onSuccess { res ->
+                                                        runCatching {
+                                                            MediaPlayer().apply {
+                                                                setDataSource(res.audioFile.absolutePath)
+                                                                setOnCompletionListener { it.release() }
+                                                                prepare()
+                                                                start()
+                                                            }
+                                                        }
+                                                    }
+                                                    .onFailure { err ->
+                                                        snackbarHostState.showSnackbar(err.message ?: "Preview failed.")
+                                                    }
+                                                isPreviewing = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = palette.surface
+                                        )
+                                    ) {
+                                        Text(if (isPreviewing) "Generating…" else "Preview Voice")
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            container.kokoroModelManager.deleteModel(settings.kokoroModelId)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Model removed.")
+                                            }
+                                        }
+                                    ) {
+                                        Text("Remove", color = palette.danger)
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            container.kokoroModelManager.downloadAndInstall(settings.kokoroModelId)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.surface
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (kokoroState.stage == KokoroDownloadStage.ERROR) {
+                                            "Retry Download ${selectedSpec.displayName}"
+                                        } else {
+                                            "Download ${selectedSpec.displayName} (${selectedSpec.approxSizeLabel})"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // 3. API KEYS, ENDPOINTS & QUOTAS (Bottom — collapsible list)
+            // ================================================================
+            item(key = "header_keys_endpoints") {
+                CategoryHeader("ADVANCED: CLOUD ENGINES, KEYS & QUOTAS")
+            }
+
+            item(key = "advanced_voice_engine_selector") {
+                val missingRemoteUrl = settings.voiceEngineType == VoiceEngineType.REMOTE_GPU &&
+                    kokoroUrlInput.isBlank()
+                val missingChirpKey = settings.voiceEngineType == VoiceEngineType.CHIRP_3_HD &&
+                    !hasChirpKey
+
+                SectionCard(title = "Active Voice Engine") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         VoiceEngineType.entries.forEach { engine ->
                             val selected = settings.voiceEngineType == engine
                             Row(
@@ -361,13 +662,41 @@ fun SettingsScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
-                                        scope.launch { container.preferences.setVoiceEngine(engine) }
+                                        scope.launch {
+                                            container.preferences.setVoiceEngine(engine)
+                                            when (engine) {
+                                                VoiceEngineType.REMOTE_GPU -> if (kokoroUrlInput.isBlank()) {
+                                                    expandRemoteGpu = true
+                                                    snackbarHostState.showSnackbar("Warning: Add a Remote GPU URL below before generating audio.")
+                                                }
+                                                VoiceEngineType.CHIRP_3_HD -> if (!hasChirpKey) {
+                                                    expandChirp = true
+                                                    snackbarHostState.showSnackbar("Warning: Add a Google Cloud TTS API key below before generating audio.")
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
                                     }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                    .padding(vertical = 4.dp)
                             ) {
                                 RadioButton(
                                     selected = selected,
-                                    onClick = { scope.launch { container.preferences.setVoiceEngine(engine) } },
+                                    onClick = {
+                                        scope.launch {
+                                            container.preferences.setVoiceEngine(engine)
+                                            when (engine) {
+                                                VoiceEngineType.REMOTE_GPU -> if (kokoroUrlInput.isBlank()) {
+                                                    expandRemoteGpu = true
+                                                    snackbarHostState.showSnackbar("Warning: Add a Remote GPU URL below before generating audio.")
+                                                }
+                                                VoiceEngineType.CHIRP_3_HD -> if (!hasChirpKey) {
+                                                    expandChirp = true
+                                                    snackbarHostState.showSnackbar("Warning: Add a Google Cloud TTS API key below before generating audio.")
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
+                                    },
                                     colors = RadioButtonDefaults.colors(
                                         selectedColor = palette.accent,
                                         unselectedColor = palette.textMuted
@@ -383,355 +712,105 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    if (missingRemoteUrl || missingChirpKey) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.warning.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, palette.warning.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (missingRemoteUrl) {
+                                    "Warning: Remote GPU is selected, but no Endpoint URL is configured. Enter it below or switch back to Kokoro On-Device."
+                                } else {
+                                    "Warning: Chirp 3: HD is selected, but no Google Cloud TTS API key is saved. Enter it below or switch back to Kokoro On-Device."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.warning,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            item(key = "voice_engine_details") {
-                SectionCard(
-                    title = when (settings.voiceEngineType) {
-                        VoiceEngineType.KOKORO_ON_DEVICE -> "On-Device Model & Voices"
-                        VoiceEngineType.REMOTE_GPU -> "Remote GPU Server"
-                        VoiceEngineType.CHIRP_3_HD -> "Chirp 3: HD Configuration"
-                    }
+            item(key = "quota_guards") {
+                SectionCard(title = "Free-Tier Quota Guards") {
+                    QuotaMeter(
+                        label = "Gemini requests today",
+                        used = quota.geminiRequestsToday,
+                        limit = quota.geminiDailyCap.toLong(),
+                        unit = "reqs"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    QuotaMeter(
+                        label = "Chirp 3: HD chars this month",
+                        used = quota.chirpCharsThisMonth,
+                        limit = quota.chirpMonthlyHardStop,
+                        unit = "chars"
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Finished explanations and audio are cached and never regenerated.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+                }
+            }
+
+            item(key = "keys_endpoints_list") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.divider),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-
-                    if (settings.voiceEngineType == VoiceEngineType.KOKORO_ON_DEVICE) {
-                        val context = androidx.compose.ui.platform.LocalContext.current
-                        var isPreviewing by remember { mutableStateOf(false) }
-
-                        // Selectable downloadable neural models
-                        Text(
-                            text = "Choose Neural Model",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceCatalog.downloadableModels.forEach { spec ->
-                                val isSelected = settings.kokoroModelId == spec.id
-                                val isInstalled = spec.id in kokoroState.installedModelIds
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) palette.accentSoft else palette.surfaceElevated,
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.5.dp else 0.dp,
-                                        color = if (isSelected) palette.accent else palette.surfaceElevated
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            scope.launch {
-                                                container.preferences.setKokoroModel(spec.id)
-                                                container.kokoroModelManager.selectModel(spec.id)
-                                            }
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = spec.displayName,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = if (isSelected) palette.accent else palette.textPrimary
-                                            )
-                                            Text(
-                                                text = "${spec.description} • ${spec.approxSizeLabel}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = palette.textSecondary
-                                            )
-                                        }
-                                        if (isInstalled) {
-                                            Text(
-                                                text = "READY",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = palette.success
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // In-app model downloader with live progress
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = palette.surfaceElevated,
-                            modifier = Modifier.fillMaxWidth()
+                    Column {
+                        // Row 1: Gemini API Key & Model
+                        ExpandableConfigRow(
+                            icon = Icons.Outlined.Key,
+                            title = "Gemini API Key & Model",
+                            statusText = if (hasGeminiKey) "Configured" else "Not set",
+                            statusOk = hasGeminiKey,
+                            expanded = expandGemini,
+                            onToggle = { expandGemini = !expandGemini }
                         ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                val selectedSpec = VoiceCatalog.modelById(settings.kokoroModelId)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = selectedSpec.displayName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = palette.textPrimary
-                                    )
-                                    val badgeColor = when (kokoroState.stage) {
-                                        KokoroDownloadStage.READY -> palette.success
-                                        KokoroDownloadStage.ERROR -> palette.danger
-                                        KokoroDownloadStage.DOWNLOADING,
-                                        KokoroDownloadStage.EXTRACTING -> palette.accent
-                                        KokoroDownloadStage.NOT_DOWNLOADED -> palette.textMuted
-                                    }
-                                    Text(
-                                        text = when (kokoroState.stage) {
-                                            KokoroDownloadStage.READY -> "READY"
-                                            KokoroDownloadStage.DOWNLOADING -> "DOWNLOADING"
-                                            KokoroDownloadStage.EXTRACTING -> "EXTRACTING"
-                                            KokoroDownloadStage.ERROR -> "ERROR"
-                                            KokoroDownloadStage.NOT_DOWNLOADED -> "NOT INSTALLED"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = badgeColor
-                                    )
-                                }
-
-                                Text(
-                                    text = kokoroState.statusMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (kokoroState.stage == KokoroDownloadStage.ERROR) palette.danger else palette.textSecondary
-                                )
-
-                                if (kokoroState.stage == KokoroDownloadStage.DOWNLOADING ||
-                                    kokoroState.stage == KokoroDownloadStage.EXTRACTING
-                                ) {
-                                    if (kokoroState.totalBytes > 0L && kokoroState.stage == KokoroDownloadStage.DOWNLOADING) {
-                                        LinearProgressIndicator(
-                                            progress = { kokoroState.progressFraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(8.dp)
-                                                .clip(RoundedCornerShape(4.dp)),
-                                            color = palette.accent,
-                                            trackColor = palette.divider
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = String.format(
-                                                    "%.1f / %.1f MB (%.0f%%)",
-                                                    kokoroState.downloadedMb,
-                                                    kokoroState.totalMb,
-                                                    kokoroState.progressFraction * 100f
-                                                ),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = palette.textPrimary
-                                            )
-                                            if (kokoroState.speedBytesPerSec > 0L) {
-                                                Text(
-                                                    text = String.format("%.1f MB/s", kokoroState.speedMbPerSec),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = palette.textMuted
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(8.dp)
-                                                .clip(RoundedCornerShape(4.dp)),
-                                            color = palette.accent,
-                                            trackColor = palette.divider
-                                        )
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = { container.kokoroModelManager.cancelDownload() },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("Cancel Download")
-                                    }
-                                } else if (kokoroState.stage == KokoroDownloadStage.READY) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            enabled = !isPreviewing,
-                                            onClick = {
-                                                isPreviewing = true
-                                                scope.launch {
-                                                    val previewFile = File(context.cacheDir, "voice_preview.wav")
-                                                    val engine = container.voiceEngine(VoiceEngineType.KOKORO_ON_DEVICE, settings)
-                                                    val sampleText = "Rain tapped gently against the leaded window of Harrow and Sons."
-                                                    engine.synthesize(sampleText, previewFile, settings.kokoroVoiceId)
-                                                        .onSuccess { res ->
-                                                            runCatching {
-                                                                val mp = MediaPlayer().apply {
-                                                                    setDataSource(res.audioFile.absolutePath)
-                                                                    setOnCompletionListener { it.release() }
-                                                                    prepare()
-                                                                    start()
-                                                                }
-                                                            }
-                                                        }
-                                                        .onFailure { err ->
-                                                            snackbarHostState.showSnackbar(err.message ?: "Preview failed.")
-                                                        }
-                                                    isPreviewing = false
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = palette.accent,
-                                                contentColor = palette.surface
-                                            )
-                                        ) {
-                                            Text(if (isPreviewing) "Generating…" else "Preview Voice")
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                container.kokoroModelManager.deleteModel(settings.kokoroModelId)
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar("Model removed.")
-                                                }
-                                            }
-                                        ) {
-                                            Text("Remove", color = palette.danger)
-                                        }
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                container.kokoroModelManager.downloadAndInstall(settings.kokoroModelId)
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = palette.accent,
-                                            contentColor = palette.surface
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            if (kokoroState.stage == KokoroDownloadStage.ERROR) {
-                                                "Retry Download ${selectedSpec.displayName}"
-                                            } else {
-                                                "Download ${selectedSpec.displayName} (${selectedSpec.approxSizeLabel})"
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Kokoro 11-speaker picker
-                        if (settings.kokoroModelId.startsWith("kokoro")) {
-                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Choose Speaker Voice (11 Built-in)",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.textSecondary
+                                text = "Encrypted with Android Keystore. Free-tier prompts may be used by Google to improve its products.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.warning
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            VoiceDropdownSelector(
-                                selectedVoiceId = settings.kokoroVoiceId,
-                                onSelectVoice = { id -> scope.launch { container.preferences.setKokoroVoice(id) } }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = geminiKeyInput,
+                                onValueChange = { geminiKeyInput = it },
+                                label = {
+                                    Text(if (hasGeminiKey) "Gemini API Key (Saved • replace)" else "Gemini API Key")
+                                },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Optional: self-hosted Kokoro server endpoint",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textMuted
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = kokoroUrlInput,
-                            onValueChange = { kokoroUrlInput = it },
-                            label = { Text("Kokoro Endpoint URL (optional)") },
-                            placeholder = { Text("http://192.168.1.10:8880/v1/audio/speech") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    container.secretStore.putSecret(KeystoreSecretStore.KEY_KOKORO_ENDPOINT, kokoroUrlInput)
-                                    snackbarHostState.showSnackbar("Saved Kokoro neural endpoint.")
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Save Endpoint URL")
-                        }
-                    } else if (settings.voiceEngineType == VoiceEngineType.REMOTE_GPU) {
-                        val context = androidx.compose.ui.platform.LocalContext.current
-                        var isPreviewingRemote by remember { mutableStateOf(false) }
-
-                        Text(
-                            text = "Connect to your Kaggle T4/P100 GPU notebook running Kokoro (or any OpenAI-compatible /v1/audio/speech server) via Cloudflare Tunnel.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = kokoroUrlInput,
-                            onValueChange = { kokoroUrlInput = it },
-                            label = { Text("Cloudflare Tunnel URL") },
-                            placeholder = { Text("https://xxxx.trycloudflare.com") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = remoteTokenInput,
-                            onValueChange = { remoteTokenInput = it },
-                            label = {
-                                Text(if (hasRemoteToken) "Bearer Token (Saved • optional)" else "Bearer Token (optional)")
-                            },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = modelInput,
+                                onValueChange = { modelInput = it },
+                                label = { Text("Model ID") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(10.dp))
                             Button(
-                                enabled = !remoteTesting,
                                 onClick = {
-                                    remoteTesting = true
-                                    remoteStatusText = "Testing connection…"
                                     scope.launch {
-                                        container.secretStore.putSecret(
-                                            KeystoreSecretStore.KEY_KOKORO_ENDPOINT,
-                                            kokoroUrlInput
-                                        )
-                                        if (remoteTokenInput.isNotBlank()) {
-                                            container.secretStore.putSecret(
-                                                KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN,
-                                                remoteTokenInput
-                                            )
-                                            remoteTokenInput = ""
-                                            hasRemoteToken = true
+                                        if (geminiKeyInput.isNotBlank()) {
+                                            container.secretStore.putSecret(KeystoreSecretStore.KEY_GEMINI_API, geminiKeyInput)
+                                            geminiKeyInput = ""
+                                            hasGeminiKey = true
                                         }
-                                        val remoteEngine = container.voiceEngine(
-                                            VoiceEngineType.REMOTE_GPU,
-                                            settings
-                                        ) as jai.novel.explainer.data.tts.KokoroVoiceEngine
-                                        remoteEngine.testConnection()
-                                            .onSuccess { ms ->
-                                                remoteStatusText = "Connected in ${ms}ms"
-                                            }
-                                            .onFailure { err ->
-                                                remoteStatusText = err.message ?: "Connection failed."
-                                            }
-                                        remoteTesting = false
+                                        container.preferences.setGeminiModel(modelInput)
+                                        snackbarHostState.showSnackbar("Saved Gemini settings securely.")
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
@@ -740,101 +819,250 @@ fun SettingsScreen(
                                     contentColor = palette.surface
                                 )
                             ) {
-                                Text(if (remoteTesting) "Testing…" else "Save & Test")
+                                Text("Save Gemini Settings")
                             }
+                        }
 
-                            OutlinedButton(
-                                enabled = !isPreviewingRemote,
-                                onClick = {
-                                    isPreviewingRemote = true
-                                    scope.launch {
-                                        container.secretStore.putSecret(
-                                            KeystoreSecretStore.KEY_KOKORO_ENDPOINT,
-                                            kokoroUrlInput
-                                        )
-                                        val previewFile = File(context.cacheDir, "remote_preview.wav")
-                                        val engine = container.voiceEngine(VoiceEngineType.REMOTE_GPU, settings)
-                                        engine.synthesize(
-                                            "Rain tapped gently against the leaded window of Harrow and Sons.",
-                                            previewFile,
-                                            settings.kokoroVoiceId
-                                        ).onSuccess { res ->
-                                            runCatching {
-                                                MediaPlayer().apply {
-                                                    setDataSource(res.audioFile.absolutePath)
-                                                    setOnCompletionListener { it.release() }
-                                                    prepare()
-                                                    start()
-                                                }
+                        HorizontalDivider(color = palette.divider)
+
+                        // Row 2: Remote GPU / Kokoro Endpoint URL
+                        ExpandableConfigRow(
+                            icon = Icons.Outlined.Memory,
+                            title = "Endpoint URL (Kokoro / Remote GPU)",
+                            statusText = if (kokoroUrlInput.isNotBlank()) "Configured" else "Optional",
+                            statusOk = kokoroUrlInput.isNotBlank(),
+                            expanded = expandRemoteGpu,
+                            onToggle = { expandRemoteGpu = !expandRemoteGpu }
+                        ) {
+                            Text(
+                                text = "Connect to your self-hosted Kokoro or Kaggle GPU notebook via Cloudflare Tunnel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = kokoroUrlInput,
+                                onValueChange = { kokoroUrlInput = it },
+                                label = { Text("Endpoint / Tunnel URL") },
+                                placeholder = { Text("https://xxxx.trycloudflare.com") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = remoteTokenInput,
+                                onValueChange = { remoteTokenInput = it },
+                                label = {
+                                    Text(if (hasRemoteToken) "Bearer Token (Saved • optional)" else "Bearer Token (optional)")
+                                },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !remoteTesting,
+                                    onClick = {
+                                        remoteTesting = true
+                                        remoteStatusText = "Testing connection…"
+                                        scope.launch {
+                                            container.secretStore.putSecret(
+                                                KeystoreSecretStore.KEY_KOKORO_ENDPOINT,
+                                                kokoroUrlInput
+                                            )
+                                            if (remoteTokenInput.isNotBlank()) {
+                                                container.secretStore.putSecret(
+                                                    KeystoreSecretStore.KEY_REMOTE_GPU_TOKEN,
+                                                    remoteTokenInput
+                                                )
+                                                remoteTokenInput = ""
+                                                hasRemoteToken = true
                                             }
-                                        }.onFailure { err ->
-                                            snackbarHostState.showSnackbar(err.message ?: "Preview failed.")
+                                            val remoteEngine = container.voiceEngine(
+                                                VoiceEngineType.REMOTE_GPU,
+                                                settings
+                                            ) as KokoroVoiceEngine
+                                            remoteEngine.testConnection()
+                                                .onSuccess { ms -> remoteStatusText = "Connected in ${ms}ms" }
+                                                .onFailure { err -> remoteStatusText = err.message ?: "Connection failed." }
+                                            remoteTesting = false
                                         }
-                                        isPreviewingRemote = false
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.surface
+                                    )
+                                ) {
+                                    Text(if (remoteTesting) "Testing…" else "Save & Test")
+                                }
+                                OutlinedButton(
+                                    enabled = !isPreviewingRemote,
+                                    onClick = {
+                                        isPreviewingRemote = true
+                                        scope.launch {
+                                            container.secretStore.putSecret(
+                                                KeystoreSecretStore.KEY_KOKORO_ENDPOINT,
+                                                kokoroUrlInput
+                                            )
+                                            val previewFile = File(context.cacheDir, "remote_preview.wav")
+                                            val engine = container.voiceEngine(VoiceEngineType.REMOTE_GPU, settings)
+                                            engine.synthesize(
+                                                "Rain tapped gently against the leaded window of Harrow and Sons.",
+                                                previewFile,
+                                                settings.kokoroVoiceId
+                                            ).onSuccess { res ->
+                                                runCatching {
+                                                    MediaPlayer().apply {
+                                                        setDataSource(res.audioFile.absolutePath)
+                                                        setOnCompletionListener { it.release() }
+                                                        prepare()
+                                                        start()
+                                                    }
+                                                }
+                                            }.onFailure { err ->
+                                                snackbarHostState.showSnackbar(err.message ?: "Preview failed.")
+                                            }
+                                            isPreviewingRemote = false
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(if (isPreviewingRemote) "Loading…" else "Preview")
+                                }
+                            }
+                            remoteStatusText?.let { status ->
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = status,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (status.startsWith("Connected")) palette.success else palette.danger
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = palette.divider)
+
+                        // Row 3: Chirp 3: HD API Key
+                        ExpandableConfigRow(
+                            icon = Icons.Outlined.Cloud,
+                            title = "Chirp 3: HD API Key",
+                            statusText = if (hasChirpKey) "Configured" else "Optional",
+                            statusOk = hasChirpKey,
+                            expanded = expandChirp,
+                            onToggle = { expandChirp = !expandChirp }
+                        ) {
+                            OutlinedTextField(
+                                value = chirpKeyInput,
+                                onValueChange = { chirpKeyInput = it },
+                                label = {
+                                    Text(if (hasChirpKey) "Google Cloud TTS Key (Saved • replace)" else "Google Cloud TTS API Key")
+                                },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        if (chirpKeyInput.isNotBlank()) {
+                                            container.secretStore.putSecret(KeystoreSecretStore.KEY_CHIRP_API, chirpKeyInput)
+                                            chirpKeyInput = ""
+                                            hasChirpKey = true
+                                            snackbarHostState.showSnackbar("Saved Chirp 3: HD key securely.")
+                                        }
                                     }
                                 },
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = palette.surface
+                                )
                             ) {
-                                Text(if (isPreviewingRemote) "Loading…" else "Preview")
+                                Text("Save Chirp Key")
                             }
-                        }
-
-                        remoteStatusText?.let { status ->
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = status,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (status.startsWith("Connected")) palette.success else palette.danger
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Speaker Voice (synced with Kaggle server)",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        VoiceDropdownSelector(
-                            selectedVoiceId = settings.kokoroVoiceId,
-                            onSelectVoice = { id -> scope.launch { container.preferences.setKokoroVoice(id) } }
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = chirpKeyInput,
-                            onValueChange = { chirpKeyInput = it },
-                            label = {
-                                Text(if (hasChirpKey) "Google Cloud TTS Key (Saved • replace)" else "Google Cloud TTS API Key")
-                            },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    if (chirpKeyInput.isNotBlank()) {
-                                        container.secretStore.putSecret(KeystoreSecretStore.KEY_CHIRP_API, chirpKeyInput)
-                                        chirpKeyInput = ""
-                                        hasChirpKey = true
-                                        snackbarHostState.showSnackbar("Saved Chirp 3: HD key securely.")
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accent,
-                                contentColor = palette.surface
-                            )
-                        ) {
-                            Text("Save Chirp Key")
                         }
                     }
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun CategoryHeader(text: String) {
+    val palette = LocalReaderPalette.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.9.sp
+        ),
+        color = palette.textMuted,
+        modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun ExpandableConfigRow(
+    icon: ImageVector,
+    title: String,
+    statusText: String,
+    statusOk: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (statusOk) palette.success else palette.textMuted
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = palette.textSecondary
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(),
+            exit = shrinkVertically()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+            ) {
+                content()
+            }
         }
     }
 }
@@ -851,7 +1079,7 @@ private fun VoiceDropdownSelector(
             ?: VoiceCatalog.kokoroVoices.first()
     }
 
-    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = palette.surfaceElevated,
@@ -933,6 +1161,7 @@ private fun SectionCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary
             )
             Spacer(modifier = Modifier.height(10.dp))

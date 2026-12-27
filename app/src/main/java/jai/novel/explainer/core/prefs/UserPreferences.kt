@@ -16,13 +16,14 @@ import kotlinx.coroutines.flow.map
 private val Context.userPrefsStore by preferencesDataStore(name = "user_preferences")
 
 data class ReaderSettings(
-    val themeMode: ReaderThemeMode = ReaderThemeMode.SEPIA,
+    val themeMode: ReaderThemeMode = ReaderThemeMode.LIGHT,
     val fontSizeSp: Float = 18.5f,
     val lineSpacingMultiplier: Float = 1.62f,
     val useSerifFont: Boolean = true,
     val readerFontId: String = "lora",
     val playbackSpeed: Float = 1.0f,
-    val synthesisSpeed: Float = 0.90f, // Native neural TTS pacing (slightly slower & clearer)
+    val playbackPitch: Float = 1.0f, // Real-time pitch control (applies to Kokoro, Piper, and all engines)
+    val synthesisSpeed: Float = 1.0f, // Default 1.0x natural pacing
     val ttsThreads: Int = 4, // Sweet spot on 8-core Snapdragon big cores (benchmarkable 2/4/6/8)
     val explanationPreset: ExplanationPreset = ExplanationPreset.STANDARD,
     val voiceEngineType: VoiceEngineType = VoiceEngineType.KOKORO_ON_DEVICE,
@@ -42,6 +43,7 @@ class UserPreferences(private val context: Context) {
         val USE_SERIF = booleanPreferencesKey("use_serif_font")
         val READER_FONT = stringPreferencesKey("reader_font_id")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val PLAYBACK_PITCH = floatPreferencesKey("playback_pitch")
         val SYNTHESIS_SPEED = floatPreferencesKey("synthesis_speed")
         val TTS_THREADS = intPreferencesKey("tts_threads")
         val EXPLANATION_PRESET = stringPreferencesKey("explanation_preset")
@@ -58,13 +60,14 @@ class UserPreferences(private val context: Context) {
         ReaderSettings(
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { runCatching { ReaderThemeMode.valueOf(it) }.getOrNull() }
-                ?: ReaderThemeMode.SEPIA,
+                ?: ReaderThemeMode.LIGHT,
             fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 18.5f).coerceIn(14f, 28f),
             lineSpacingMultiplier = (prefs[Keys.LINE_SPACING] ?: 1.62f).coerceIn(1.25f, 2.1f),
             useSerifFont = prefs[Keys.USE_SERIF] ?: true,
             readerFontId = prefs[Keys.READER_FONT] ?: "lora",
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.75f, 2.0f),
-            synthesisSpeed = (prefs[Keys.SYNTHESIS_SPEED] ?: 0.90f).coerceIn(0.70f, 1.30f),
+            playbackPitch = (prefs[Keys.PLAYBACK_PITCH] ?: 1.0f).coerceIn(0.75f, 1.35f),
+            synthesisSpeed = (prefs[Keys.SYNTHESIS_SPEED] ?: 1.0f).coerceIn(0.70f, 1.30f),
             ttsThreads = (prefs[Keys.TTS_THREADS] ?: 4).coerceIn(1, 8),
             explanationPreset = prefs[Keys.EXPLANATION_PRESET]
                 ?.let { runCatching { ExplanationPreset.valueOf(it) }.getOrNull() }
@@ -103,6 +106,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setPlaybackSpeed(speed: Float) {
         context.userPrefsStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.75f, 2.0f) }
+    }
+
+    suspend fun setPlaybackPitch(pitch: Float) {
+        context.userPrefsStore.edit { it[Keys.PLAYBACK_PITCH] = pitch.coerceIn(0.75f, 1.35f) }
     }
 
     suspend fun setSynthesisSpeed(speed: Float) {

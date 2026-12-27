@@ -26,10 +26,13 @@ data class PlaybackState(
     val isConnected: Boolean = false,
     val isPlaying: Boolean = false,
     val ended: Boolean = false,
+    val activeBookId: String? = null,
+    val activeBookTitle: String? = null,
     val activeSegmentId: String? = null,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val speed: Float = 1.0f
+    val speed: Float = 1.0f,
+    val pitch: Float = 1.0f
 )
 
 class PlayerController(private val context: Context) {
@@ -116,11 +119,13 @@ class PlayerController(private val context: Context) {
         val mc = controller ?: return
         mc.setMediaItems(mediaItems, startIndex, startPositionMs.coerceAtLeast(0L))
         val safeSpeed = speed.coerceIn(0.75f, 2.0f)
-        // Pitch stays locked at 1.0f so voice sounds natural, only speaking rate changes!
-        mc.playbackParameters = PlaybackParameters(safeSpeed, 1.0f)
+        val safePitch = _state.value.pitch.coerceIn(0.75f, 1.35f)
+        mc.playbackParameters = PlaybackParameters(safeSpeed, safePitch)
         mc.prepare()
         mc.play()
         _state.value = _state.value.copy(
+            activeBookId = playable[startIndex].bookId,
+            activeBookTitle = bookTitle,
             activeSegmentId = playable[startIndex].id,
             positionMs = startPositionMs.coerceAtLeast(0L),
             ended = false,
@@ -213,9 +218,16 @@ class PlayerController(private val context: Context) {
 
     fun setSpeed(speed: Float) {
         val safe = speed.coerceIn(0.75f, 2.0f)
-        // Lock pitch at 1.0f so changing speaking rate never distorts the voice
-        controller?.playbackParameters = PlaybackParameters(safe, 1.0f)
+        val currentPitch = _state.value.pitch.coerceIn(0.75f, 1.35f)
+        controller?.playbackParameters = PlaybackParameters(safe, currentPitch)
         _state.value = _state.value.copy(speed = safe)
+    }
+
+    fun setPitch(pitch: Float) {
+        val safePitch = pitch.coerceIn(0.75f, 1.35f)
+        val currentSpeed = _state.value.speed.coerceIn(0.75f, 2.0f)
+        controller?.playbackParameters = PlaybackParameters(currentSpeed, safePitch)
+        _state.value = _state.value.copy(pitch = safePitch)
     }
 
     fun jumpToSegment(segmentId: String): Boolean {
@@ -251,6 +263,21 @@ class PlayerController(private val context: Context) {
     private fun stopProgressLoop() {
         progressJob?.cancel()
         progressJob = null
+    }
+
+    fun stopAndClear() {
+        stopProgressLoop()
+        controller?.stop()
+        controller?.clearMediaItems()
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            ended = false,
+            activeBookId = null,
+            activeBookTitle = null,
+            activeSegmentId = null,
+            positionMs = 0L,
+            durationMs = 0L
+        )
     }
 
     fun release() {

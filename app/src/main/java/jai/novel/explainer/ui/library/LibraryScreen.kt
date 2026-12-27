@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,24 +23,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -58,22 +72,27 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import jai.novel.explainer.AppContainer
 import jai.novel.explainer.core.database.AnalysisStatus
 import jai.novel.explainer.core.database.BookCardStats
 import jai.novel.explainer.core.database.BookEntity
+import jai.novel.explainer.core.database.BookFormat
 import jai.novel.explainer.core.database.SegmentMode
 import jai.novel.explainer.ui.components.BookCoverImage
 import jai.novel.explainer.ui.theme.LocalReaderPalette
@@ -83,6 +102,7 @@ import jai.novel.explainer.work.BookPreparationProgress
 import jai.novel.explainer.work.PrepPhase
 import jai.novel.explainer.work.PreparationScheduler
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -156,67 +176,120 @@ fun LibraryScreen(
         }
     }
 
+    var isGridView by rememberSaveable { mutableStateOf(true) }
+    var sortMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Recently added, 1 = Title A-Z, 2 = Longest
+    var showSortMenu by remember { mutableStateOf(false) }
+    var bookPendingDelete by remember { mutableStateOf<BookEntity?>(null) }
+
+    val greeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            else -> "Good evening"
+        }
+    }
+
+    val openBookPicker: () -> Unit = {
+        if (isImporting) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Please wait — a book import is already in progress.")
+            }
+        } else {
+            bookPicker.launch(
+                arrayOf(
+                    "application/epub+zip",
+                    "application/pdf",
+                    "application/octet-stream"
+                )
+            )
+        }
+    }
+
+    bookPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { bookPendingDelete = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text("Delete Book?") },
+            text = {
+                Text(
+                    "Remove \"${target.title}\" and its saved reading progress, explanations, and downloaded audio from your device?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        bookPendingDelete = null
+                        scope.launch {
+                            container.bookRepository.deleteBook(target.id)
+                            snackbarHostState.showSnackbar("Deleted \"${target.title}\"")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.danger)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { bookPendingDelete = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
+    }
+
+    val filteredBooks = remember(books, selectedFilter, sortMode) {
+        val base = books.filter { book ->
+            val isWebNovel = book.sourcePath.endsWith("source.json", ignoreCase = true)
+            when (selectedFilter) {
+                1 -> isWebNovel
+                2 -> !isWebNovel
+                3 -> container.readingProgressStore.getBookmarks(book.id).isNotEmpty()
+                else -> true
+            }
+        }
+        when (sortMode) {
+            1 -> base.sortedBy { it.title.lowercase() }
+            2 -> base.sortedByDescending { it.totalPages }
+            else -> base.sortedByDescending { it.importedAt }
+        }
+    }
+
+    val heroBook = books.firstOrNull()
+    val heroPosition by (heroBook?.let {
+        container.database.readingPositionDao().observe(it.id)
+    } ?: remember { kotlinx.coroutines.flow.flowOf(null) }).collectAsState(initial = null)
+
     Scaffold(
         containerColor = palette.background,
         snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = 80.dp)) },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    bookPicker.launch(
-                        arrayOf(
-                            "application/epub+zip",
-                            "application/pdf",
-                            "application/octet-stream"
-                        )
+            ExtendedFloatingActionButton(
+                onClick = openBookPicker,
+                shape = RoundedCornerShape(18.dp),
+                containerColor = palette.accent,
+                contentColor = Color.White,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 2.dp,
+                    pressedElevation = 4.dp
+                ),
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add book",
+                        modifier = Modifier.size(22.dp)
                     )
                 },
-                shape = CircleShape,
-                containerColor = palette.accent,
-                contentColor = palette.background,
-                elevation = FloatingActionButtonDefaults.elevation(
-                    defaultElevation = 0.dp,
-                    pressedElevation = 0.dp
-                ),
-                modifier = Modifier
-                    .padding(bottom = 84.dp)
-                    .size(56.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Import EPUB or PDF",
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-        },
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = palette.background,
-                    titleContentColor = palette.textPrimary
-                ),
-                title = {
-                    Column {
-                        Text(
-                            text = "Novel Explainer",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Story-aware reading with natural voice",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textMuted
-                        )
-                    }
+                text = {
+                    Text(
+                        text = if (isImporting) "Adding…" else "Add",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 },
-                actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings",
-                            tint = palette.textPrimary
-                        )
-                    }
-                }
+                modifier = Modifier.padding(bottom = 78.dp)
             )
         }
     ) { innerPadding ->
@@ -224,47 +297,165 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 160.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 160.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            item(key = "filter_pills") {
+            // Greeting + Your Library header
+            item(key = "library_header") {
+                Column(modifier = Modifier.padding(top = 4.dp)) {
+                    Text(
+                        text = greeting,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Your Library",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                }
+            }
+
+            // Continue Reading hero card
+            if (heroBook != null) {
+                item(key = "continue_reading_${heroBook.id}") {
+                    val savedModePage = container.readingProgressStore
+                        .getModeProgress(heroBook.id, SegmentMode.READ_ALOUD)?.page
+                        ?: container.readingProgressStore.getModeProgress(heroBook.id, SegmentMode.EXPLAIN)?.page
+                        ?: heroPosition?.currentPage
+                        ?: 1
+                    ContinueReadingHeroCard(
+                        book = heroBook,
+                        currentPage = savedModePage.coerceIn(1, heroBook.totalPages.coerceAtLeast(1)),
+                        onClick = { onOpenBook(heroBook.id) }
+                    )
+                }
+            }
+
+            // Count + Sort + Grid/List toggle bar
+            item(key = "toolbar_row") {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.surface)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(
-                        0 to "All (${books.size})",
-                        1 to "PDF / EPUB",
-                        2 to "Bookmarked"
-                    ).forEach { (idx, label) ->
+                    Text(
+                        text = "${filteredBooks.size} ${if (filteredBooks.size == 1) "book" else "books"}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showSortMenu = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = "Sort",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = when (sortMode) {
+                                        1 -> "Title A–Z"
+                                        2 -> "Longest"
+                                        else -> "Recently added"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false },
+                                containerColor = palette.surface
+                            ) {
+                                listOf(
+                                    0 to "Recently added",
+                                    1 to "Title A–Z",
+                                    2 to "Longest"
+                                ).forEach { (idx, label) ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = label,
+                                                color = if (sortMode == idx) palette.accent else palette.textPrimary,
+                                                fontWeight = if (sortMode == idx) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMode = idx
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { isGridView = !isGridView },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                                contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Pill filter chips
+            item(key = "filter_chips") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val chips = listOf(
+                        Triple(0, "All", null),
+                        Triple(1, "Web Novels", Icons.Outlined.Public),
+                        Triple(2, "Imported", Icons.Outlined.DownloadDone),
+                        Triple(3, "Bookmarked", Icons.Outlined.BookmarkBorder)
+                    )
+                    items(chips, key = { it.first }) { (idx, label, icon) ->
                         val selected = selectedFilter == idx
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) palette.accentSoft else palette.surfaceElevated.copy(alpha = 0.55f),
+                            onClick = { selectedFilter = idx },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) palette.accentSoft else palette.surface,
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = if (selected) palette.accent else palette.divider
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { selectedFilter = idx }
+                            )
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (icon != null) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                                 Text(
                                     text = label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = if (selected) palette.accent else palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) palette.accent else palette.textPrimary,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -272,55 +463,70 @@ fun LibraryScreen(
                 }
             }
 
-            item(key = "action_header") {
-                ActionHeaderCard(
-                    isImporting = isImporting,
-                    hasSample = books.any { it.isSample },
-                    onImportBook = {
-                        bookPicker.launch(
-                            arrayOf(
-                                "application/epub+zip",
-                                "application/pdf",
-                                "application/octet-stream"
-                            )
-                        )
-                    },
-                    onLoadSample = {
-                        isImporting = true
-                        scope.launch {
-                            runCatching { container.bookRepository.importBundledSampleStory() }
-                                .onSuccess { sample ->
-                                    snackbarHostState.showSnackbar("Added \"${sample.title}\" to your shelf")
-                                }
-                                .onFailure { err ->
-                                    snackbarHostState.showSnackbar(err.message ?: "Could not load sample story.")
-                                }
-                            isImporting = false
-                        }
-                    }
-                )
-            }
-
-            val filteredBooks = books.filter { book ->
-                when (selectedFilter) {
-                    2 -> container.readingProgressStore.getBookmarks(book.id).isNotEmpty()
-                    else -> true
-                }
-            }
-
             if (filteredBooks.isEmpty()) {
                 item {
                     EmptyLibraryCard()
                 }
-            } else {
-                item {
-                    Text(
-                        text = if (selectedFilter == 2) "BOOKMARKED" else "YOUR SHELF",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textMuted,
-                        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
-                    )
+                if (books.none { it.isSample }) {
+                    item {
+                        ActionHeaderCard(
+                            isImporting = isImporting,
+                            hasSample = false,
+                            onImportBook = openBookPicker,
+                            onLoadSample = {
+                                isImporting = true
+                                scope.launch {
+                                    runCatching { container.bookRepository.importBundledSampleStory() }
+                                        .onSuccess { sample ->
+                                            snackbarHostState.showSnackbar("Added \"${sample.title}\" to your shelf")
+                                        }
+                                        .onFailure { err ->
+                                            snackbarHostState.showSnackbar(err.message ?: "Could not load sample story.")
+                                        }
+                                    isImporting = false
+                                }
+                            }
+                        )
+                    }
                 }
+            } else if (isGridView) {
+                val rows = filteredBooks.chunked(3)
+                items(rows, key = { row -> row.joinToString("_") { it.id } }) { rowBooks ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowBooks.forEach { book ->
+                            val savedPage = container.readingProgressStore
+                                .getModeProgress(book.id, SegmentMode.READ_ALOUD)?.page
+                                ?: container.readingProgressStore.getModeProgress(book.id, SegmentMode.EXPLAIN)?.page
+                                ?: 0
+                            LibraryGridBookCard(
+                                book = book,
+                                savedPage = savedPage,
+                                modifier = Modifier.weight(1f),
+                                onOpen = { onOpenBook(book.id) },
+                                onEdit = { onEditBook(book.id) },
+                                onExport = {
+                                    pendingBackupBookId = book.id
+                                    val safeName = book.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+                                    exportLauncher.launch("${safeName}_explanations.json")
+                                },
+                                onImportBackup = {
+                                    pendingBackupBookId = book.id
+                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onDelete = {
+                                    bookPendingDelete = book
+                                }
+                            )
+                        }
+                        repeat(3 - rowBooks.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
                 items(filteredBooks, key = { it.id }) { book ->
                     val stats by container.database.segmentDao()
                         .observeBookCardStats(book.id)
@@ -350,7 +556,6 @@ fun LibraryScreen(
                         },
                         onPrepareExplain = {
                             scope.launch {
-                                // Explicit user action: explain through the real last page (Stop pauses anytime)
                                 container.database.bookDao().setDownloadAll(book.id, true)
                                 PreparationScheduler.enqueueBookPreparation(context, book.id)
                                 snackbarHostState.showSnackbar("Explaining \"${book.title}\" through last page (tap Stop anytime)")
@@ -380,9 +585,7 @@ fun LibraryScreen(
                             }
                         },
                         onDelete = {
-                            scope.launch {
-                                container.bookRepository.deleteBook(book.id)
-                            }
+                            bookPendingDelete = book
                         }
                     )
                 }
@@ -390,6 +593,238 @@ fun LibraryScreen(
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+}
+
+@Composable
+private fun ContinueReadingHeroCard(
+    book: BookEntity,
+    currentPage: Int,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val total = book.totalPages.coerceAtLeast(1)
+    val progress = (currentPage.toFloat() / total.toFloat()).coerceIn(0.04f, 1f)
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.divider),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(interaction, pressedScale = 0.985f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BookCoverImage(
+                bookId = book.id,
+                sourcePath = book.sourcePath,
+                format = book.format,
+                title = book.title,
+                modifier = Modifier
+                    .width(64.dp)
+                    .aspectRatio(0.68f)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "CONTINUE READING",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 0.8.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = palette.accent
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = palette.accent,
+                    trackColor = palette.surfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = "Page $currentPage of $total",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Continue reading",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryGridBookCard(
+    book: BookEntity,
+    savedPage: Int,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onExport: () -> Unit,
+    onImportBackup: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val badgeText = when {
+        book.sourcePath.endsWith("source.json", ignoreCase = true) -> "WEB"
+        book.format == BookFormat.EPUB -> "EPUB"
+        else -> "PDF"
+    }
+    val progress = if (savedPage > 1 && book.totalPages > 0) {
+        (savedPage.toFloat() / book.totalPages.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Column(
+        modifier = modifier
+            .pressScale(interaction, pressedScale = 0.96f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onOpen
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surfaceElevated)
+        ) {
+            BookCoverImage(
+                bookId = book.id,
+                sourcePath = book.sourcePath,
+                format = book.format,
+                title = book.title,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Subtle format pill at bottom-left
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+            // Subtle overflow menu trigger at top-right
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+            ) {
+                Surface(
+                    onClick = { menuExpanded = true },
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Book options",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = palette.surface
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Edit text", color = palette.textPrimary) },
+                        onClick = { menuExpanded = false; onEdit() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export backup", color = palette.textPrimary) },
+                        onClick = { menuExpanded = false; onExport() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Import backup", color = palette.textPrimary) },
+                        onClick = { menuExpanded = false; onImportBackup() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = palette.danger) },
+                        onClick = { menuExpanded = false; onDelete() }
+                    )
+                }
+            }
+            // Thin reading progress bar along bottom edge of cover
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color.Black.copy(alpha = 0.35f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(3.dp)
+                            .background(palette.accent)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = book.title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = palette.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            lineHeight = 16.sp
+        )
     }
 }
 

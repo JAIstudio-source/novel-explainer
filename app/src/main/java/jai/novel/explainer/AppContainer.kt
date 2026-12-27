@@ -12,6 +12,10 @@ import jai.novel.explainer.data.BookRepository
 import jai.novel.explainer.data.ExplanationBackupManager
 import jai.novel.explainer.data.ai.GeminiClient
 import jai.novel.explainer.data.ai.NovelAnalyzer
+import jai.novel.explainer.data.crawler.CrawlerHttpClient
+import jai.novel.explainer.data.crawler.CustomSourceStore
+import jai.novel.explainer.data.crawler.NovelDownloadManager
+import jai.novel.explainer.data.crawler.NovelSourceRegistry
 import jai.novel.explainer.data.tts.Chirp3HdVoiceEngine
 import jai.novel.explainer.data.tts.KokoroModelManager
 import jai.novel.explainer.data.tts.KokoroVoiceEngine
@@ -42,6 +46,15 @@ class AppContainer(context: Context) {
     )
     val progressStore: PreparationProgressStore = PreparationProgressStore()
     val playerController: PlayerController = PlayerController(context)
+    val crawlerHttpClient: CrawlerHttpClient = CrawlerHttpClient()
+    val customSourceStore: CustomSourceStore = CustomSourceStore(context)
+    val novelSourceRegistry: NovelSourceRegistry = NovelSourceRegistry(crawlerHttpClient, customSourceStore)
+    val novelDownloadManager: NovelDownloadManager = NovelDownloadManager(
+        context = context,
+        db = database,
+        http = crawlerHttpClient,
+        registry = novelSourceRegistry
+    )
 
     fun voiceEngine(type: VoiceEngineType, settings: ReaderSettings): VoiceEngine {
         return when (type) {
