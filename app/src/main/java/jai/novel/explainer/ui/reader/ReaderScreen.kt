@@ -492,6 +492,15 @@ fun ReaderScreen(
         }
     }
 
+    // Pre-warm on-device TTS engine silently when opening Reader so tapping Play has 0 model-load delay
+    LaunchedEffect(bookId, settings.voiceEngineType, settings.kokoroModelId, settings.kokoroVoiceId) {
+        if (settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
+            container.kokoroModelManager.isModelReady(settings.kokoroModelId)
+        ) {
+            container.sherpaLocalEngine.warmUp()
+        }
+    }
+
     val currentVisiblePage by remember(activeMode, paragraphs, segments) {
         derivedStateOf {
             val first = listState.firstVisibleItemIndex
@@ -637,53 +646,6 @@ fun ReaderScreen(
                     .background(palette.surface)
                     .navigationBarsPadding()
             ) {
-                // Compact single-line pill ONLY while background generation is actively running (zero clutter when idle/done)
-                val activeProg = liveProgress
-                if (activeProg != null && activeProg.isActive) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = palette.accentSoft,
-                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                color = palette.accent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = activeProg.detail.ifBlank { "Generating audio…" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Stop",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.danger,
-                                modifier = Modifier
-                                    .clickable {
-                                        PreparationScheduler.cancelBookWork(context, bookId)
-                                        container.progressStore.clear(bookId)
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("Cancelled background generation.")
-                                        }
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-
                 // Audio controls stay visible once opened (stopping/pausing audio does NOT hide them immediately)
                 AnimatedVisibility(
                     visible = showAudioControls,
@@ -694,6 +656,7 @@ fun ReaderScreen(
                         HorizontalDivider(color = palette.divider)
                         SlimPlayerBar(
                             isPlaying = playback.isPlaying,
+                            isBuffering = isWaitingForNextAudio && !playback.isPlaying && (liveProgress?.isActive == true),
                             hasAudio = segments.any { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() },
                             speed = playback.speed,
                             progress = if (playback.durationMs > 0L) {
@@ -721,15 +684,13 @@ fun ReaderScreen(
                                     } else {
                                         isWaitingForNextAudio = true
                                         if (activeMode == SegmentMode.READ_ALOUD) {
-                                            PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Generating audio — playback will start automatically…")
-                                            }
+                                            PreparationScheduler.enqueueReadAloudVoiceover(
+                                                context = context,
+                                                bookId = bookId,
+                                                startPage = currentVisiblePage
+                                            )
                                         } else {
                                             PreparationScheduler.enqueueBookPreparation(context, bookId)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Preparing explanations & audio — will auto-play…")
-                                            }
                                         }
                                     }
                                 } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
@@ -844,15 +805,13 @@ fun ReaderScreen(
                                     } else {
                                         isWaitingForNextAudio = true
                                         if (activeMode == SegmentMode.READ_ALOUD) {
-                                            PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Generating audio — playback will start automatically…")
-                                            }
+                                            PreparationScheduler.enqueueReadAloudVoiceover(
+                                                context = context,
+                                                bookId = bookId,
+                                                startPage = currentVisiblePage
+                                            )
                                         } else {
                                             PreparationScheduler.enqueueBookPreparation(context, bookId)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Preparing explanations & audio — will auto-play…")
-                                            }
                                         }
                                     }
                                 }
@@ -1500,15 +1459,13 @@ fun ReaderScreen(
                 showVoiceDownloadDialog = false
                 isWaitingForNextAudio = true
                 if (activeMode == SegmentMode.READ_ALOUD) {
-                    PreparationScheduler.enqueueReadAloudVoiceover(context, bookId)
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Voice ready! Generating full-story voiceover…")
-                    }
+                    PreparationScheduler.enqueueReadAloudVoiceover(
+                        context = context,
+                        bookId = bookId,
+                        startPage = currentVisiblePage
+                    )
                 } else {
                     PreparationScheduler.enqueueBookPreparation(context, bookId)
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Voice ready! Preparing explanations & audio…")
-                    }
                 }
             }
         )
@@ -1584,17 +1541,27 @@ fun ReaderScreen(
 
                 // Quick voice picker shortcut
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Narrator voice (Kokoro)", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                    val isSupertonic = jai.novel.explainer.data.tts.VoiceCatalog.isSupertonicModel(settings.kokoroModelId)
+                    val availableVoices = jai.novel.explainer.data.tts.VoiceCatalog.voicesForModel(settings.kokoroModelId)
+                    val activeVoiceId = if (isSupertonic) settings.supertonicVoiceId else settings.kokoroVoiceId
+                    Text(
+                        text = if (isSupertonic) "Narrator voice (Supertonic 3)" else "Narrator voice (Kokoro)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary
+                    )
                     LazyColumn(modifier = Modifier.height(180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        itemsIndexed(VoiceCatalog.kokoroVoices, key = { _, v -> v.id }) { _, voice ->
-                            val selected = settings.kokoroVoiceId == voice.id
+                        itemsIndexed(availableVoices, key = { _, v -> v.id }) { _, voice ->
+                            val selected = activeVoiceId.equals(voice.id, ignoreCase = true)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (selected) palette.accentSoft else Color.Transparent)
                                     .clickable {
-                                        scope.launch { container.preferences.setKokoroVoice(voice.id) }
+                                        scope.launch {
+                                            if (isSupertonic) container.preferences.setSupertonicVoice(voice.id)
+                                            else container.preferences.setKokoroVoice(voice.id)
+                                        }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -2088,6 +2055,7 @@ private fun ExplanationPanel(
 @Composable
 private fun SlimPlayerBar(
     isPlaying: Boolean,
+    isBuffering: Boolean = false,
     hasAudio: Boolean,
     speed: Float,
     progress: Float,
@@ -2153,24 +2121,32 @@ private fun SlimPlayerBar(
                         )
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        AnimatedContent(
-                            targetState = isPlaying,
-                            transitionSpec = {
-                                (scaleIn(initialScale = 0.72f, animationSpec = tween(MotionTokens.DURATION_FAST)) +
-                                    fadeIn(tween(MotionTokens.DURATION_FAST)))
-                                    .togetherWith(
-                                        scaleOut(targetScale = 0.72f, animationSpec = tween(120)) +
-                                            fadeOut(tween(120))
-                                    )
-                            },
-                            label = "playPauseMorph"
-                        ) { playing ->
-                            Icon(
-                                imageVector = if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                contentDescription = if (playing) "Pause" else "Play",
-                                tint = if (hasAudio) palette.surface else palette.textPrimary,
-                                modifier = Modifier.size(24.dp)
+                        if (isBuffering) {
+                            CircularProgressIndicator(
+                                color = if (hasAudio) palette.surface else palette.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
                             )
+                        } else {
+                            AnimatedContent(
+                                targetState = isPlaying,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.72f, animationSpec = tween(MotionTokens.DURATION_FAST)) +
+                                        fadeIn(tween(MotionTokens.DURATION_FAST)))
+                                        .togetherWith(
+                                            scaleOut(targetScale = 0.72f, animationSpec = tween(120)) +
+                                                fadeOut(tween(120))
+                                        )
+                                },
+                                label = "playPauseMorph"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (playing) "Pause" else "Play",
+                                    tint = if (hasAudio) palette.surface else palette.textPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2644,14 +2620,19 @@ private fun VoiceModelDownloadDialog(
                     )
                     val options = listOf(
                         Triple(
-                            "vits-piper-en_US-amy-medium",
-                            "Piper Amy (~65 MB)",
-                            "Fastest on phone • slightly robotic"
+                            VoiceCatalog.SUPERTONIC_V3_MODEL_ID,
+                            "Supertonic 3 INT8 (~150 MB)",
+                            "Fastest natural voice on phone • 10 expressive voices"
                         ),
                         Triple(
-                            "kokoro-en-v0_19",
-                            "Kokoro English (~300 MB)",
-                            "Slower • very natural storyteller (11 voices)"
+                            VoiceCatalog.DEFAULT_KOKORO_MODEL_ID,
+                            "Kokoro v1.0 INT8 (~132 MB)",
+                            "Rich prosody • 53 voices incl. Heart • heavier on CPU"
+                        ),
+                        Triple(
+                            "vits-piper-en_US-amy-medium",
+                            "Piper Amy (~65 MB)",
+                            "Lightest fallback • slightly robotic"
                         )
                     )
                     options.forEach { (id, title, subtitle) ->

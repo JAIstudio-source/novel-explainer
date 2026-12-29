@@ -28,7 +28,7 @@ enum class KokoroDownloadStage {
 }
 
 data class KokoroModelState(
-    val activeModelId: String = "kokoro-en-v0_19",
+    val activeModelId: String = VoiceCatalog.DEFAULT_KOKORO_MODEL_ID,
     val stage: KokoroDownloadStage = KokoroDownloadStage.NOT_DOWNLOADED,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
@@ -66,7 +66,7 @@ class KokoroModelManager(
     private val modelsParent: File
         get() = File(context.filesDir, "models").apply { mkdirs() }
 
-    private val _state = MutableStateFlow(inspectExistingState("kokoro-en-v0_19"))
+    private val _state = MutableStateFlow(inspectExistingState(VoiceCatalog.DEFAULT_KOKORO_MODEL_ID))
     val state: StateFlow<KokoroModelState> = _state.asStateFlow()
 
     @Volatile
@@ -278,6 +278,12 @@ class KokoroModelManager(
     private fun isModelComplete(dir: File): Boolean {
         if (!dir.exists() || !dir.isDirectory) return false
         val files = dir.walkTopDown().filter { it.isFile }.toList()
+        if (dir.name.contains("supertonic", ignoreCase = true)) {
+            val hasVector = files.any { it.name.startsWith("vector_estimator") && it.name.endsWith(".onnx", true) && it.length() > 1_000_000L }
+            val hasVocoder = files.any { it.name.startsWith("vocoder") && it.name.endsWith(".onnx", true) && it.length() > 1_000_000L }
+            val hasMeta = files.any { it.name.equals("tts.json", true) } && files.any { it.name.equals("voice.bin", true) }
+            return hasVector && hasVocoder && hasMeta
+        }
         val hasOnnx = files.any { it.name.endsWith(".onnx", ignoreCase = true) && it.length() > 1_000_000L }
         val hasTokens = files.any { it.name.equals("tokens.txt", ignoreCase = true) }
         return hasOnnx && hasTokens

@@ -62,13 +62,19 @@ class SynthesizeAudioWorker(
         val audioDir = File(applicationContext.filesDir, "audio/$bookId").apply { mkdirs() }
         val batchLimit = if (book.downloadAll || mode == SegmentMode.READ_ALOUD) 500 else 30
         val allSegmentsForMode = container.database.segmentDao().getAllByBook(bookId, mode)
-        val pending = if (isTargetedRange && !book.downloadAll) {
+        val rawPending = if (isTargetedRange && !book.downloadAll) {
             // Only synthesize the requested page/paragraph range instead of the whole book!
             val safeStart = rawStart.coerceIn(1, book.totalPages)
             val safeEnd = rawEnd.coerceIn(safeStart, book.totalPages)
             container.database.segmentDao().getPendingAudioInRange(bookId, safeStart, safeEnd, batchLimit, mode)
         } else {
             container.database.segmentDao().getPendingAudio(bookId, batchLimit, mode)
+        }
+        // Prioritize paragraphs at or after the user's current page so playback starts right where they are
+        val pending = if (rawStart > 0) {
+            rawPending.sortedWith(compareBy({ if (it.pageNumber >= rawStart) 0 else 1 }, { it.pageNumber }, { it.orderInPage }))
+        } else {
+            rawPending
         }
 
         if (pending.isEmpty()) {

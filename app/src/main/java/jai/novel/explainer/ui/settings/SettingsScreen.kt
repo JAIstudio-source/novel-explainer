@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Key
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +41,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -50,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -78,6 +84,7 @@ import jai.novel.explainer.core.quota.QuotaSnapshot
 import jai.novel.explainer.core.security.KeystoreSecretStore
 import jai.novel.explainer.data.tts.KokoroDownloadStage
 import jai.novel.explainer.data.tts.KokoroVoiceEngine
+import jai.novel.explainer.data.tts.TtsBenchmarkResult
 import jai.novel.explainer.data.tts.VoiceCatalog
 import jai.novel.explainer.ui.theme.LocalReaderPalette
 import kotlinx.coroutines.Dispatchers
@@ -381,22 +388,37 @@ fun SettingsScreen(
                         color = palette.textMuted
                     )
 
-                    if (settings.kokoroModelId.startsWith("kokoro")) {
+                    if (settings.kokoroModelId.startsWith("kokoro") || VoiceCatalog.isSupertonicModel(settings.kokoroModelId)) {
+                        val isSupertonic = VoiceCatalog.isSupertonicModel(settings.kokoroModelId)
                         Spacer(Modifier.height(12.dp))
                         HorizontalDivider(color = palette.divider)
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Kokoro Speaker Voice",
+                            text = if (isSupertonic) "Supertonic Speaker Voice" else "Kokoro Speaker Voice",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.textSecondary
                         )
                         Spacer(Modifier.height(6.dp))
                         VoiceDropdownSelector(
-                            selectedVoiceId = settings.kokoroVoiceId,
-                            onSelectVoice = { id -> scope.launch { container.preferences.setKokoroVoice(id) } }
+                            voices = VoiceCatalog.voicesForModel(settings.kokoroModelId),
+                            selectedVoiceId = if (isSupertonic) settings.supertonicVoiceId else settings.kokoroVoiceId,
+                            onSelectVoice = { id ->
+                                scope.launch {
+                                    if (isSupertonic) container.preferences.setSupertonicVoice(id)
+                                    else container.preferences.setKokoroVoice(id)
+                                }
+                            }
                         )
                     }
                 }
+            }
+
+            item(key = "tts_performance_tuning") {
+                TtsPerformanceCard(
+                    container = container,
+                    settings = settings,
+                    isModelReady = kokoroState.installedModelIds.contains(settings.kokoroModelId)
+                )
             }
 
             // ================================================================
@@ -1067,79 +1089,392 @@ private fun ExpandableConfigRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceDropdownSelector(
+    voices: List<jai.novel.explainer.data.tts.VoiceOption>,
     selectedVoiceId: String,
     onSelectVoice: (String) -> Unit
 ) {
     val palette = LocalReaderPalette.current
-    var expanded by remember { mutableStateOf(false) }
-    val selectedVoice = remember(selectedVoiceId) {
-        VoiceCatalog.kokoroVoices.firstOrNull { it.id == selectedVoiceId }
-            ?: VoiceCatalog.kokoroVoices.first()
+    var showSheet by remember { mutableStateOf(false) }
+    val selectedVoice = remember(voices, selectedVoiceId) {
+        voices.firstOrNull { it.id.equals(selectedVoiceId, ignoreCase = true) } ?: voices.first()
     }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = palette.surfaceElevated,
-            border = BorderStroke(1.dp, palette.divider),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.surfaceElevated,
+        border = BorderStroke(1.dp, palette.divider),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showSheet = true }
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = true }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = selectedVoice.displayName,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = "${selectedVoice.accent} • ${selectedVoice.gender} • ${selectedVoice.style}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textMuted
+                )
+            }
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = "Choose voice",
+                tint = palette.textSecondary
+            )
+        }
+    }
+
+    if (showSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSheet = false },
+            sheetState = sheetState,
+            containerColor = palette.surface
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = selectedVoice.displayName,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = palette.textPrimary
+                Text(
+                    text = "Choose Speaker Voice (${voices.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(voices, key = { it.id }) { voice ->
+                        val isSelected = voice.id == selectedVoice.id
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) palette.accentSoft else palette.surfaceElevated,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) palette.accent else palette.divider
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showSheet = false
+                                    onSelectVoice(voice.id)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${voice.displayName} (${voice.accent} • ${voice.gender})",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) palette.accent else palette.textPrimary
+                                    )
+                                    Text(
+                                        text = voice.style,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Selected",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TtsPerformanceCard(
+    container: AppContainer,
+    settings: ReaderSettings,
+    isModelReady: Boolean
+) {
+    val palette = LocalReaderPalette.current
+    val scope = rememberCoroutineScope()
+    val threadOptions = remember { listOf(1, 2, 3, 4, 6, 8) }
+    val providerOptions = remember { listOf("cpu" to "CPU", "nnapi" to "NNAPI") }
+
+    var isBenchmarking by remember { mutableStateOf(false) }
+    var benchmarkStatus by remember { mutableStateOf<String?>(null) }
+    var benchmarkResults by remember { mutableStateOf<List<TtsBenchmarkResult>>(emptyList()) }
+    var benchmarkError by remember { mutableStateOf<String?>(null) }
+
+    SectionCard(title = "Performance & Thread Tuning") {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "CPU Threads (${settings.ttsThreads})",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                threadOptions.forEach { count ->
+                    val selected = settings.ttsThreads == count
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) palette.accentSoft else palette.surfaceElevated,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) palette.accent else palette.divider
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = !isBenchmarking) {
+                                scope.launch { container.preferences.setTtsThreads(count) }
+                            }
+                    ) {
+                        Text(
+                            text = "$count",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) palette.accent else palette.textPrimary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Execution Provider",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                providerOptions.forEach { (id, label) ->
+                    val selected = settings.ttsProvider == id
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) palette.accentSoft else palette.surfaceElevated,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) palette.accent else palette.divider
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = !isBenchmarking) {
+                                scope.launch { container.preferences.setTtsProvider(id) }
+                            }
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) palette.accent else palette.textPrimary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "On Snapdragon 8-core phones, 2–5 threads usually beat 8 (less thermal throttling). NNAPI automatically falls back to CPU if unsupported by a model.",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textMuted
+            )
+
+            Button(
+                onClick = {
+                    if (!isModelReady) {
+                        benchmarkError = "Download a neural voice model above first."
+                        return@Button
+                    }
+                    isBenchmarking = true
+                    benchmarkError = null
+                    benchmarkResults = emptyList()
+                    scope.launch {
+                        benchmarkStatus = "Auto-tuning best CPU threads…"
+                        val res = container.sherpaLocalEngine.autoTuneCpuThreads(
+                            candidates = listOf(1, 2, 4),
+                            onProgress = { msg -> benchmarkStatus = msg }
+                        )
+                        res.onSuccess { sorted ->
+                            benchmarkResults = sorted
+                            val best = sorted.firstOrNull()
+                            if (best != null) {
+                                container.preferences.setTtsThreads(best.threads)
+                                container.preferences.setTtsProvider("cpu")
+                            }
+                        }.onFailure { err ->
+                            benchmarkError = err.message ?: "Auto-tune failed."
+                        }
+                        benchmarkStatus = null
+                        isBenchmarking = false
+                    }
+                },
+                enabled = !isBenchmarking,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+            ) {
+                if (isBenchmarking && benchmarkStatus?.startsWith("Auto-tuning") == true) {
+                    CircularProgressIndicator(
+                        color = palette.surface,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
                     )
+                    Spacer(Modifier.size(8.dp))
+                    Text(benchmarkStatus ?: "Auto-tuning…", color = palette.surface)
+                } else {
+                    Text("Auto-Tune Best Threads for This Phone", color = palette.surface)
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (!isModelReady) {
+                        benchmarkError = "Download a neural voice model above first."
+                        return@OutlinedButton
+                    }
+                    isBenchmarking = true
+                    benchmarkError = null
+                    benchmarkResults = emptyList()
+                    scope.launch {
+                        val configs = listOf(
+                            2 to "cpu",
+                            4 to "cpu",
+                            6 to "cpu",
+                            settings.ttsThreads to "nnapi"
+                        ).distinct()
+                        val results = mutableListOf<TtsBenchmarkResult>()
+                        for ((idx, pair) in configs.withIndex()) {
+                            val (t, p) = pair
+                            benchmarkStatus = "Testing ${p.uppercase()} • $t threads (${idx + 1}/${configs.size})…"
+                            val res = container.sherpaLocalEngine.benchmark(threads = t, provider = p)
+                            res.onSuccess { results.add(it) }
+                                .onFailure { benchmarkError = it.message ?: "Benchmark failed." }
+                            benchmarkResults = results.toList()
+                        }
+                        benchmarkStatus = null
+                        isBenchmarking = false
+                    }
+                },
+                enabled = !isBenchmarking,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                if (isBenchmarking) {
+                    CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(benchmarkStatus ?: "Benchmarking…")
+                } else {
+                    Text("Run Speed Benchmark (2 / 4 / 6 CPU + NNAPI)")
+                }
+            }
+
+            benchmarkError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.danger
+                )
+            }
+
+            if (benchmarkResults.isNotEmpty()) {
+                val fastest = benchmarkResults.minByOrNull { it.rtf }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    benchmarkResults.sortedBy { it.rtf }.forEach { res ->
+                        val isFastest = res == fastest
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isFastest) palette.accentSoft else palette.surfaceElevated,
+                            border = BorderStroke(
+                                width = if (isFastest) 1.5.dp else 1.dp,
+                                color = if (isFastest) palette.accent else palette.divider
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        container.preferences.setTtsThreads(res.threads)
+                                        container.preferences.setTtsProvider(res.providerUsed)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val usedLabel = if (res.providerRequested != res.providerUsed) {
+                                        "${res.providerRequested.uppercase()}→${res.providerUsed.uppercase()}"
+                                    } else {
+                                        res.providerUsed.uppercase()
+                                    }
+                                    Text(
+                                        text = "$usedLabel • ${res.threads} threads" + if (isFastest) "  (Fastest)" else "",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isFastest) palette.accent else palette.textPrimary
+                                    )
+                                    Text(
+                                        text = "Load ${res.loadMs}ms • TTFA ${res.ttfaMs}ms • Total ${res.totalMs}ms",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted
+                                    )
+                                }
+                                Text(
+                                    text = "RTF ${String.format("%.2f", res.rtf)}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (res.rtf < 1.0f) palette.success else palette.danger
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = "${selectedVoice.accent} • ${selectedVoice.gender}",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Tap any result above to apply it. RTF < 1.0 means faster than real-time.",
+                        style = MaterialTheme.typography.labelSmall,
                         color = palette.textMuted
                     )
                 }
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "Choose voice",
-                    tint = palette.textSecondary
-                )
-            }
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = palette.surface
-        ) {
-            VoiceCatalog.kokoroVoices.forEach { voice ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                text = voice.displayName,
-                                color = if (voice.id == selectedVoiceId) palette.accent else palette.textPrimary,
-                                fontWeight = if (voice.id == selectedVoiceId) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                            Text(
-                                text = "${voice.accent} • ${voice.gender}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textMuted
-                            )
-                        }
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelectVoice(voice.id)
-                    }
-                )
             }
         }
     }

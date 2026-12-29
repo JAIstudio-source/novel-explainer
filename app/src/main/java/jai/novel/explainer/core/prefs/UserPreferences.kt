@@ -24,11 +24,13 @@ data class ReaderSettings(
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f, // Real-time pitch control (applies to Kokoro, Piper, and all engines)
     val synthesisSpeed: Float = 1.0f, // Default 1.0x natural pacing
-    val ttsThreads: Int = 4, // Sweet spot on 8-core Snapdragon big cores (benchmarkable 2/4/6/8)
+    val ttsThreads: Int = 2, // Benchmark-tuned default (auto-tunable per device: 1/2/3/4/6/8)
+    val ttsProvider: String = "cpu", // "cpu" or "nnapi" (auto-fallback to cpu if unsupported)
     val explanationPreset: ExplanationPreset = ExplanationPreset.STANDARD,
     val voiceEngineType: VoiceEngineType = VoiceEngineType.KOKORO_ON_DEVICE,
-    val kokoroVoiceId: String = "af",
-    val kokoroModelId: String = "kokoro-en-v0_19",
+    val kokoroVoiceId: String = "af_heart",
+    val supertonicVoiceId: String = "F1",
+    val kokoroModelId: String = "kokoro-int8-multi-lang-v1_0",
     val chirpVoiceName: String = "en-US-Chirp3-HD-Aoede",
     val geminiModel: String = "gemini-2.5-flash-lite",
     val dailyGeminiCap: Int = 400,
@@ -46,9 +48,11 @@ class UserPreferences(private val context: Context) {
         val PLAYBACK_PITCH = floatPreferencesKey("playback_pitch")
         val SYNTHESIS_SPEED = floatPreferencesKey("synthesis_speed")
         val TTS_THREADS = intPreferencesKey("tts_threads")
+        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
         val EXPLANATION_PRESET = stringPreferencesKey("explanation_preset")
         val VOICE_ENGINE = stringPreferencesKey("voice_engine_type")
         val KOKORO_VOICE = stringPreferencesKey("kokoro_voice_id")
+        val SUPERTONIC_VOICE = stringPreferencesKey("supertonic_voice_id")
         val KOKORO_MODEL = stringPreferencesKey("kokoro_model_id")
         val CHIRP_VOICE = stringPreferencesKey("chirp_voice_name")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
@@ -68,15 +72,17 @@ class UserPreferences(private val context: Context) {
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.75f, 2.0f),
             playbackPitch = (prefs[Keys.PLAYBACK_PITCH] ?: 1.0f).coerceIn(0.75f, 1.35f),
             synthesisSpeed = (prefs[Keys.SYNTHESIS_SPEED] ?: 1.0f).coerceIn(0.70f, 1.30f),
-            ttsThreads = (prefs[Keys.TTS_THREADS] ?: 4).coerceIn(1, 8),
+            ttsThreads = (prefs[Keys.TTS_THREADS] ?: 2).coerceIn(1, 8),
+            ttsProvider = prefs[Keys.TTS_PROVIDER]?.takeIf { it == "cpu" || it == "nnapi" } ?: "cpu",
             explanationPreset = prefs[Keys.EXPLANATION_PRESET]
                 ?.let { runCatching { ExplanationPreset.valueOf(it) }.getOrNull() }
                 ?: ExplanationPreset.STANDARD,
             voiceEngineType = prefs[Keys.VOICE_ENGINE]
                 ?.let { runCatching { VoiceEngineType.valueOf(it) }.getOrNull() }
                 ?: VoiceEngineType.KOKORO_ON_DEVICE,
-            kokoroVoiceId = prefs[Keys.KOKORO_VOICE] ?: "af",
-            kokoroModelId = prefs[Keys.KOKORO_MODEL] ?: "kokoro-en-v0_19",
+            kokoroVoiceId = prefs[Keys.KOKORO_VOICE] ?: "af_heart",
+            supertonicVoiceId = prefs[Keys.SUPERTONIC_VOICE] ?: "F1",
+            kokoroModelId = prefs[Keys.KOKORO_MODEL] ?: "kokoro-int8-multi-lang-v1_0",
             chirpVoiceName = prefs[Keys.CHIRP_VOICE] ?: "en-US-Chirp3-HD-Aoede",
             geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-2.5-flash-lite",
             dailyGeminiCap = (prefs[Keys.DAILY_GEMINI_CAP] ?: 400).coerceIn(20, 500),
@@ -120,6 +126,11 @@ class UserPreferences(private val context: Context) {
         context.userPrefsStore.edit { it[Keys.TTS_THREADS] = threads.coerceIn(1, 8) }
     }
 
+    suspend fun setTtsProvider(provider: String) {
+        val safe = if (provider == "nnapi") "nnapi" else "cpu"
+        context.userPrefsStore.edit { it[Keys.TTS_PROVIDER] = safe }
+    }
+
     suspend fun setExplanationPreset(preset: ExplanationPreset) {
         context.userPrefsStore.edit { it[Keys.EXPLANATION_PRESET] = preset.name }
     }
@@ -142,6 +153,10 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setKokoroVoice(voice: String) {
         context.userPrefsStore.edit { it[Keys.KOKORO_VOICE] = voice.trim() }
+    }
+
+    suspend fun setSupertonicVoice(voice: String) {
+        context.userPrefsStore.edit { it[Keys.SUPERTONIC_VOICE] = voice.trim() }
     }
 
     suspend fun setKokoroModel(modelId: String) {

@@ -40,9 +40,17 @@ class AppContainer(context: Context) {
     val sherpaLocalEngine: SherpaLocalVoiceEngine = SherpaLocalVoiceEngine(
         modelManager = kokoroModelManager,
         modelIdProvider = { preferences.settingsFlow.first().kokoroModelId },
-        defaultVoiceIdProvider = { preferences.settingsFlow.first().kokoroVoiceId },
+        defaultVoiceIdProvider = {
+            val s = preferences.settingsFlow.first()
+            if (jai.novel.explainer.data.tts.VoiceCatalog.isSupertonicModel(s.kokoroModelId)) {
+                s.supertonicVoiceId
+            } else {
+                s.kokoroVoiceId
+            }
+        },
         synthesisSpeedProvider = { preferences.settingsFlow.first().synthesisSpeed },
-        threadsProvider = { preferences.settingsFlow.first().ttsThreads }
+        threadsProvider = { preferences.settingsFlow.first().ttsThreads },
+        providerProvider = { preferences.settingsFlow.first().ttsProvider }
     )
     val progressStore: PreparationProgressStore = PreparationProgressStore()
     val playerController: PlayerController = PlayerController(context)
