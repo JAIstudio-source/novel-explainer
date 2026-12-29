@@ -79,9 +79,9 @@ class PdfImporter(
                 val cleanedLines = lines.filterIndexed { lineIdx, line ->
                     val trimmed = line.trim()
                     if (trimmed.isEmpty()) return@filterIndexed true // keep blank lines for paragraph breaks
-                    val normalized = trimmed.lowercase()
-                    if (normalized in repeatingBoilerplate &&
-                        (lineIdx <= 2 || lineIdx >= lines.lastIndex - 2)
+                    val normalized = TextCleaner.normalizeForComparison(TextCleaner.stripDynamicPageNumber(trimmed))
+                    if (normalized.isNotEmpty() && normalized in repeatingBoilerplate &&
+                        (lineIdx <= 3 || lineIdx >= lines.lastIndex - 3)
                     ) {
                         return@filterIndexed false
                     }
@@ -89,10 +89,15 @@ class PdfImporter(
                 }
 
                 val pageParagraphs = splitIntoParagraphs(cleanedLines)
+                // Skip pure front-matter / copyright / title / TOC / credits pages.
+                if (TextCleaner.isFrontOrBackMatterSection(null, pageParagraphs, bookTitle = title, author = author)) {
+                    continue
+                }
+
                 val finalParagraphs = TextCleaner.cleanChapterParagraphs(
                     rawParagraphs = pageParagraphs,
                     bookTitle = title,
-                    chapterTitle = null
+                    chapterTitle = currentChapterTitle
                 )
 
                 for (text in finalParagraphs) {
@@ -105,6 +110,8 @@ class PdfImporter(
                             chapterIndex++
                         }
                         currentChapterTitle = text
+                        // Do not add the heading itself as a body paragraph — ReaderScreen renders ChapterHeading.
+                        continue
                     }
 
                     paragraphs += ImportedParagraph(
@@ -114,7 +121,7 @@ class PdfImporter(
                         pageNumber = pdfPageNumber,
                         text = text,
                         wordCount = wordCount,
-                        isExplainable = !isHeading && wordCount >= 1
+                        isExplainable = wordCount >= 1
                     )
                     totalWords += wordCount
                     maxSeenPage = pdfPageNumber
@@ -154,22 +161,26 @@ class PdfImporter(
 
     /**
      * Finds short lines that repeatedly show up at the top or bottom of many pages
-     * (typical running headers/footers like book titles or author names).
+     * (typical running headers/footers like book titles or author names, even with
+     * changing page numbers such as "Book Title | 14").
      */
     private fun detectRepeatingHeadersFooters(pages: List<List<String>>): Set<String> {
-        if (pages.size < 4) return emptySet()
+        if (pages.size < 3) return emptySet()
         val counts = mutableMapOf<String, Int>()
         for (lines in pages) {
             val nonBlank = lines.map { it.trim() }.filter { it.isNotEmpty() }
             if (nonBlank.isEmpty()) continue
             val candidates = buildSet {
-                add(nonBlank.first())
-                if (nonBlank.size > 1) add(nonBlank.last())
+                nonBlank.take(2).forEach { add(it) }
+                nonBlank.takeLast(2).forEach { add(it) }
             }
+            val seenOnPage = mutableSetOf<String>()
             for (candidate in candidates) {
-                if (candidate.length in 3..80) {
-                    val key = candidate.lowercase()
-                    counts[key] = (counts[key] ?: 0) + 1
+                if (candidate.length in 3..90) {
+                    val key = TextCleaner.normalizeForComparison(TextCleaner.stripDynamicPageNumber(candidate))
+                    if (key.length >= 3 && seenOnPage.add(key)) {
+                        counts[key] = (counts[key] ?: 0) + 1
+                    }
                 }
             }
         }

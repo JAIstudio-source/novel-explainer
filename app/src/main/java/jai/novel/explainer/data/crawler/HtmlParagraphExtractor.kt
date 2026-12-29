@@ -12,10 +12,15 @@ object HtmlParagraphExtractor {
         "script", "style", "noscript", "iframe", "form", "button",
         "nav", "header", "footer", "aside", "ins", ".ads", ".ad",
         "[class*=advert]", "[id*=advert]", ".sharedaddy", ".jp-relatedposts",
-        ".chapter-nav", ".btn-group", ".author-note"
+        ".chapter-nav", ".btn-group", ".author-note", ".translator-note",
+        ".copyright", ".credits", ".watermark"
     )
 
-    fun extractParagraphs(container: Element?): List<String> {
+    fun extractParagraphs(
+        container: Element?,
+        bookTitle: String? = null,
+        chapterTitle: String? = null
+    ): List<String> {
         if (container == null) return emptyList()
         val working = container.clone()
         for (selector in REMOVE_SELECTORS) {
@@ -40,9 +45,11 @@ object HtmlParagraphExtractor {
                 .split(Regex("\n+"))
         }
 
-        val cleaned = rawParagraphs
-            .map { TextCleaner.cleanParagraph(it) }
-            .filter { it.isNotBlank() && it.length > 1 }
+        val cleaned = TextCleaner.cleanChapterParagraphs(
+            rawParagraphs = rawParagraphs,
+            bookTitle = bookTitle,
+            chapterTitle = chapterTitle
+        ).filter { it.length > 1 }
 
         // Merge orphaned 1-2 word fragments that don't end with sentence/quote punctuation
         // (common artifact when web novels split a sentence across broken <p> or <br> tags).

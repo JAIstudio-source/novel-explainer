@@ -129,6 +129,7 @@ import jai.novel.explainer.core.database.SegmentEntity
 import jai.novel.explainer.core.database.SegmentMode
 import jai.novel.explainer.core.database.SegmentStatus
 import jai.novel.explainer.core.prefs.ReaderSettings
+import jai.novel.explainer.data.importer.TextCleaner
 import jai.novel.explainer.data.tts.VoiceCatalog
 import jai.novel.explainer.ui.theme.LocalReaderPalette
 import jai.novel.explainer.ui.theme.MotionTokens
@@ -1081,46 +1082,54 @@ fun ReaderScreen(
                         )
                     } else null
 
-                    HighlightedParagraphRow(
-                        paragraph = paragraph,
-                        isHighlighted = isActive && activeMode == SegmentMode.EXPLAIN,
-                        sentenceHighlight = activeSentenceSpan,
-                        hasExplanation = linkedSegment != null,
-                        fontSizeSp = settings.fontSizeSp,
-                        lineSpacingMultiplier = settings.lineSpacingMultiplier,
-                        fontFamily = activeFontFamily,
-                        onLongPress = { isFullScreen = !isFullScreen },
-                        onTap = {
-                            if (isFullScreen) {
-                                isFullScreen = false
-                                return@HighlightedParagraphRow
-                            }
-                            if (linkedSegment != null) {
-                                selectedSegmentId = linkedSegment.id
-                                autoScrollPaused = false
-                                explanationExpanded = true
-                                val jumped = container.playerController.jumpToSegment(linkedSegment.id)
-                                if (!jumped && linkedSegment.status == SegmentStatus.AUDIO_READY) {
-                                    container.playerController.loadQueueAndPlay(
-                                        bookTitle = book?.title ?: "Novel",
-                                        segments = segments,
-                                        startSegmentId = linkedSegment.id,
-                                        speed = settings.playbackSpeed
-                                    )
+                    val isHiddenBoilerplate = TextCleaner.isBoilerplateParagraph(paragraph.text) ||
+                        TextCleaner.isTitleDuplicate(
+                            text = paragraph.text,
+                            bookTitle = book?.title,
+                            chapterTitle = paragraph.chapterTitle
+                        )
+                    if (!isHiddenBoilerplate) {
+                        HighlightedParagraphRow(
+                            paragraph = paragraph,
+                            isHighlighted = isActive && activeMode == SegmentMode.EXPLAIN,
+                            sentenceHighlight = activeSentenceSpan,
+                            hasExplanation = linkedSegment != null,
+                            fontSizeSp = settings.fontSizeSp,
+                            lineSpacingMultiplier = settings.lineSpacingMultiplier,
+                            fontFamily = activeFontFamily,
+                            onLongPress = { isFullScreen = !isFullScreen },
+                            onTap = {
+                                if (isFullScreen) {
+                                    isFullScreen = false
+                                    return@HighlightedParagraphRow
                                 }
-                            } else {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        if (activeMode == SegmentMode.READ_ALOUD) {
-                                            "Page ${paragraph.pageNumber} has no voiceover yet. Tap Play or Library → Story Audio."
-                                        } else {
-                                            "Page ${paragraph.pageNumber} has no explanation yet."
-                                        }
-                                    )
+                                if (linkedSegment != null) {
+                                    selectedSegmentId = linkedSegment.id
+                                    autoScrollPaused = false
+                                    explanationExpanded = true
+                                    val jumped = container.playerController.jumpToSegment(linkedSegment.id)
+                                    if (!jumped && linkedSegment.status == SegmentStatus.AUDIO_READY) {
+                                        container.playerController.loadQueueAndPlay(
+                                            bookTitle = book?.title ?: "Novel",
+                                            segments = segments,
+                                            startSegmentId = linkedSegment.id,
+                                            speed = settings.playbackSpeed
+                                        )
+                                    }
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            if (activeMode == SegmentMode.READ_ALOUD) {
+                                                "Page ${paragraph.pageNumber} has no voiceover yet. Tap Play or Library → Story Audio."
+                                            } else {
+                                                "Page ${paragraph.pageNumber} has no explanation yet."
+                                            }
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
                 }
 

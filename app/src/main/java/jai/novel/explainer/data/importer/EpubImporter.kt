@@ -15,6 +15,30 @@ import java.util.zip.ZipFile
 
 class EpubImporter : BookImporter {
 
+    companion object {
+        private val nonStoryHrefRegex = Regex(
+            pattern = "(?:^|[/\\\\._-])(cover|titlepage|title|halftitle|copyright|colophon|imprint|legal|credits?|dedication|acknowledg(e)?ments?|toc|contents|about[-_]?the[-_]?(?:author|publisher|translator)|also[-_]?by|frontmatter|backmatter|newsletter|bonus[-_]?preview)(?:$|[/\\\\._-])",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        private val nonStoryEpubTypes = setOf(
+            "cover",
+            "titlepage",
+            "halftitlepage",
+            "copyright-page",
+            "colophon",
+            "imprint",
+            "dedication",
+            "acknowledgments",
+            "acknowledgements",
+            "toc",
+            "frontmatter",
+            "backmatter",
+            "contributors",
+            "credits"
+        )
+    }
+
     override suspend fun importBook(
         bookId: String,
         sourcePath: String,
@@ -44,11 +68,12 @@ class EpubImporter : BookImporter {
                     !manifestItem.href.endsWith(".xhtml", ignoreCase = true) &&
                     !manifestItem.href.endsWith(".html", ignoreCase = true)
                 ) continue
+                if (nonStoryHrefRegex.containsMatchIn(manifestItem.href)) continue
 
                 val resolvedPath = resolveRelativePath(opfDir, manifestItem.href)
                 val xhtml = readZipText(zip, resolvedPath) ?: continue
 
-                val (chapterTitle, paragraphs) = extractChapterContent(xhtml, title)
+                val (chapterTitle, paragraphs) = extractChapterContent(xhtml, title, author)
                 if (paragraphs.isEmpty()) continue
 
                 rawChapters += RawChapter(
@@ -143,31 +168,51 @@ class EpubImporter : BookImporter {
         return OpfPackage(title, author, manifest, spine)
     }
 
-    private fun extractChapterContent(xhtml: String, bookTitle: String?): Pair<String?, List<String>> {
+    private fun extractChapterContent(
+        xhtml: String,
+        bookTitle: String?,
+        author: String?
+    ): Pair<String?, List<String>> {
         val doc = Jsoup.parse(xhtml)
-        doc.select("script, style, nav, footer, header, sup.footnote, .pagenum").remove()
+        val body = doc.body() ?: return null to emptyList()
 
-        val heading = doc.body()?.selectFirst("h1, h2, h3")?.text()?.let { TextCleaner.cleanParagraph(it) }
+        // Skip EPUB semantic front-matter / copyright / credits / TOC pages.
+        val bodyEpubType = body.attr("epub:type").lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (bodyEpubType.any { it in nonStoryEpubTypes }) {
+            return null to emptyList()
+        }
+
+        doc.select(
+            "script, style, nav, footer, header, sup.footnote, .pagenum, " +
+                ".copyright, .copyright-page, .colophon, .credits, .author-note, .translator-note, .isbn"
+        ).remove()
+        doc.select("[epub\\:type]").forEach { el ->
+            val types = el.attr("epub:type").lowercase().split(Regex("\\s+"))
+            if (types.any { it in nonStoryEpubTypes }) el.remove()
+        }
+
+        val heading = body.selectFirst("h1, h2, h3, h4")?.text()?.let { TextCleaner.cleanParagraph(it) }
         val chapterTitle = heading?.takeIf { it.isNotBlank() }
             ?: doc.title()?.takeIf { it.isNotBlank() }
 
         val rawBlocks = mutableListOf<String>()
-        val body = doc.body()
-        if (body != null) {
-            val blockElements = body.select("p, blockquote")
-            if (blockElements.isNotEmpty()) {
-                for (el in blockElements) {
-                    if (isNestedInsideSameBlock(el)) continue
-                    rawBlocks += el.text()
-                }
-            } else {
-                // Fallback for EPUBs that wrap paragraphs in plain <div> elements
-                body.select("div").forEach { div ->
-                    if (div.children().none { it.tagName() in setOf("div", "p", "h1", "h2", "h3") }) {
-                        rawBlocks += div.text()
-                    }
+        val blockElements = body.select("p, blockquote")
+        if (blockElements.isNotEmpty()) {
+            for (el in blockElements) {
+                if (isNestedInsideSameBlock(el)) continue
+                rawBlocks += el.text()
+            }
+        } else {
+            // Fallback for EPUBs that wrap paragraphs in plain <div> elements
+            body.select("div").forEach { div ->
+                if (div.children().none { it.tagName() in setOf("div", "p", "h1", "h2", "h3", "h4") }) {
+                    rawBlocks += div.text()
                 }
             }
+        }
+
+        if (TextCleaner.isFrontOrBackMatterSection(chapterTitle, rawBlocks, bookTitle = bookTitle, author = author)) {
+            return chapterTitle to emptyList()
         }
 
         val cleaned = TextCleaner.cleanChapterParagraphs(

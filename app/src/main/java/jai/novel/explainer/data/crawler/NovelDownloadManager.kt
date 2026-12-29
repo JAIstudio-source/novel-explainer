@@ -10,6 +10,7 @@ import jai.novel.explainer.core.database.ReadingPositionEntity
 import jai.novel.explainer.data.importer.CoverExtractor
 import jai.novel.explainer.data.importer.PagePaginator
 import jai.novel.explainer.data.importer.RawChapter
+import jai.novel.explainer.data.importer.TextCleaner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,13 +83,28 @@ class NovelDownloadManager(
                     )
                     val crawled = runCatching { source.fetchChapter(ref) }.getOrNull()
                     if (crawled != null && crawled.paragraphs.isNotEmpty()) {
-                        rawChapters += RawChapter(
-                            index = i + 1,
-                            title = crawled.title.ifBlank { ref.title },
-                            paragraphs = crawled.paragraphs
+                        val resolvedTitle = crawled.title.ifBlank { ref.title }
+                        val filteredParagraphs = TextCleaner.cleanChapterParagraphs(
+                            rawParagraphs = crawled.paragraphs,
+                            bookTitle = detail.title,
+                            chapterTitle = resolvedTitle
                         )
-                        downloadedUrls += ref.url
-                        consecutiveFailures = 0
+                        if (filteredParagraphs.isNotEmpty() &&
+                            !TextCleaner.isFrontOrBackMatterSection(
+                                title = resolvedTitle,
+                                paragraphs = filteredParagraphs,
+                                bookTitle = detail.title,
+                                author = detail.author
+                            )
+                        ) {
+                            rawChapters += RawChapter(
+                                index = i + 1,
+                                title = resolvedTitle,
+                                paragraphs = filteredParagraphs
+                            )
+                            downloadedUrls += ref.url
+                            consecutiveFailures = 0
+                        }
                     } else {
                         consecutiveFailures++
                         if (consecutiveFailures >= 5 && rawChapters.isEmpty()) {
