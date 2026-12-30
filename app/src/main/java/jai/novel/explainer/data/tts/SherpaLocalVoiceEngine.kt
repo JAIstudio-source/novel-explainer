@@ -1,6 +1,7 @@
 package jai.novel.explainer.data.tts
 
 import android.os.Process
+import android.system.Os
 import android.util.Log
 import com.k2fsa.sherpa.onnx.GeneratedAudio
 import com.k2fsa.sherpa.onnx.GenerationConfig
@@ -16,6 +17,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+
+data class PcmAudio(
+    val samples: FloatArray,
+    val sampleRate: Int,
+    val genMs: Long
+)
 
 data class TtsBenchmarkResult(
     val modelId: String,
@@ -64,6 +71,7 @@ class SherpaLocalVoiceEngine(
     override val monthlyCharacterLimit: Long? = null
 
     private val mutex = Mutex()
+    private val nativeLock = Any()
     private var loadedModelId: String? = null
     private var loadedThreads: Int = -1
     private var loadedLang: String? = null
@@ -82,8 +90,11 @@ class SherpaLocalVoiceEngine(
             val selectedVoice = defaultVoiceIdProvider()
             val numThreads = threadsProvider().coerceIn(1, 8)
             val provider = providerProvider()
-            val isKokoro = activeModelId.startsWith("kokoro")
-            val targetLang = if (isKokoro) VoiceCatalog.kokoroLangForVoice(selectedVoice) else "en-us"
+            // Always keep eSpeak-ng on "en-us" across OfflineTts instances: sherpa-onnx/espeak-ng keeps
+            // global voice state and can SIGABRT ("Failed to set eSpeak-ng voice") when switching to
+            // "en-gb" after "en-us". Kokoro's UK speaker embeddings still produce British accents,
+            // AND switching speakers stays instant (0 ms reload).
+            val targetLang = "en-us"
             mutex.withLock {
                 val startNs = System.nanoTime()
                 getOrLoadTts(activeModelId, numThreads, targetLang, provider)
@@ -129,9 +140,8 @@ class SherpaLocalVoiceEngine(
             val activeModelId = modelIdProvider()
             val selectedVoice = defaultVoiceIdProvider()
             val safeThreads = threads.coerceIn(1, 8)
-            val isKokoro = activeModelId.startsWith("kokoro")
             val isSupertonic = VoiceCatalog.isSupertonicModel(activeModelId)
-            val targetLang = if (isKokoro) VoiceCatalog.kokoroLangForVoice(selectedVoice) else "en-us"
+            val targetLang = "en-us"
             val speakerId = resolveSpeakerId(activeModelId, selectedVoice)
             val cleanText = FictionTextNormalizer.normalize(sampleText)
             val targetSpeed = synthesisSpeedProvider().coerceIn(0.70f, 1.30f)
@@ -202,9 +212,8 @@ class SherpaLocalVoiceEngine(
             val selectedVoice = voiceId?.takeIf { it.isNotBlank() } ?: defaultVoiceIdProvider()
             val numThreads = threadsProvider().coerceIn(1, 8)
             val provider = providerProvider()
-            val isKokoro = activeModelId.startsWith("kokoro")
             val isSupertonic = VoiceCatalog.isSupertonicModel(activeModelId)
-            val targetLang = if (isKokoro) VoiceCatalog.kokoroLangForVoice(selectedVoice) else "en-us"
+            val targetLang = "en-us"
             val speakerId = resolveSpeakerId(activeModelId, selectedVoice)
 
             mutex.withLock {
@@ -258,8 +267,52 @@ class SherpaLocalVoiceEngine(
 
     private fun resolveSpeakerId(modelId: String, voiceId: String): Int = when {
         VoiceCatalog.isSupertonicModel(modelId) -> VoiceCatalog.supertonicSpeakerId(voiceId)
-        modelId.startsWith("kokoro") -> VoiceCatalog.kokoroSpeakerId(voiceId, modelId)
+        modelId.startsWith("kokoro") -> VoiceCatalog.kokoroSpeakerId(voiceId)
         else -> 0
+    }
+
+    /**
+     * Synthesizes a single sentence/chunk straight to in-memory float PCM without encoding
+     * or writing a WAV file to disk. Used by [RealTimeTtsStreamer] for < 2s TTFA playback.
+     */
+    suspend fun synthesizePcm(
+        text: String,
+        speedOverride: Float? = null,
+        supertonicSteps: Int = SUPERTONIC_NUM_STEPS,
+        voiceId: String? = null
+    ): Result<PcmAudio> = withContext(Dispatchers.IO) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
+        runCatching {
+            val cleanText = FictionTextNormalizer.normalize(text)
+            if (cleanText.isEmpty()) {
+                return@runCatching PcmAudio(FloatArray(0), 24000, 0L)
+            }
+
+            val activeModelId = modelIdProvider()
+            val selectedVoice = voiceId?.takeIf { it.isNotBlank() } ?: defaultVoiceIdProvider()
+            val numThreads = threadsProvider().coerceIn(1, 8)
+            val provider = providerProvider()
+            val isSupertonic = VoiceCatalog.isSupertonicModel(activeModelId)
+            val speakerId = resolveSpeakerId(activeModelId, selectedVoice)
+            val targetSpeed = (speedOverride ?: synthesisSpeedProvider()).coerceIn(0.70f, 1.80f)
+
+            mutex.withLock {
+                val tts = getOrLoadTts(activeModelId, numThreads, "en-us", provider)
+                val safeSid = speakerId.coerceIn(0, (tts.numSpeakers() - 1).coerceAtLeast(0))
+                val genStartNs = System.nanoTime()
+                val audio = generateAudio(tts, cleanText, safeSid, targetSpeed, isSupertonic, supertonicSteps)
+                val genMs = (System.nanoTime() - genStartNs) / 1_000_000L
+                val durationMs = if (audio.sampleRate > 0) {
+                    (audio.samples.size.toLong() * 1000L) / audio.sampleRate.toLong()
+                } else 0L
+                val rtf = if (durationMs > 0L) genMs.toFloat() / durationMs.toFloat() else 0f
+                Log.i(
+                    TAG,
+                    "[TTS_STREAM] model=$activeModelId chars=${cleanText.length} genMs=$genMs audioMs=$durationMs rtf=${String.format("%.2f", rtf)}"
+                )
+                PcmAudio(audio.samples, audio.sampleRate, genMs)
+            }
+        }
     }
 
     private fun generateAudio(
@@ -267,14 +320,15 @@ class SherpaLocalVoiceEngine(
         text: String,
         sid: Int,
         speed: Float,
-        isSupertonic: Boolean
+        isSupertonic: Boolean,
+        supertonicSteps: Int = SUPERTONIC_NUM_STEPS
     ): GeneratedAudio {
         return if (isSupertonic) {
             val genConfig = GenerationConfig(
                 silenceScale = 0.2f,
                 speed = speed,
                 sid = sid,
-                numSteps = SUPERTONIC_NUM_STEPS,
+                numSteps = supertonicSteps.coerceIn(4, 10),
                 extra = mapOf("lang" to "en")
             )
             tts.generateWithConfig(text, genConfig)
@@ -393,8 +447,12 @@ class SherpaLocalVoiceEngine(
             ?: throw IllegalStateException("Missing voices.bin in ${dir.name}")
         val tokensFile = allFiles.firstOrNull { it.name == "tokens.txt" }
             ?: throw IllegalStateException("Missing tokens.txt in ${dir.name}")
-        val espeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }
+        val dirEspeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }
             ?: dir.walkTopDown().firstOrNull { it.isDirectory && it.name == "espeak-ng-data" }
+        val espeakDir = resolveStableEspeakDir(dirEspeakDir)
+        runCatching {
+            if (espeakDir != null) Os.setenv("ESPEAK_DATA_PATH", espeakDir.absolutePath, true)
+        }
         // Skip the Chinese jieba dictDir for English voices to cut cold start time and memory usage
         val isEnglish = lang == "en-us" || lang == "en-gb"
         val dictDir = if (!isEnglish) {
@@ -403,8 +461,7 @@ class SherpaLocalVoiceEngine(
         } else {
             null
         }
-        val preferredLexiconName = if (lang == "en-gb") "lexicon-gb-en.txt" else "lexicon-us-en.txt"
-        val lexiconFile = allFiles.firstOrNull { it.name == preferredLexiconName }
+        val lexiconFile = allFiles.firstOrNull { it.name == "lexicon-us-en.txt" }
             ?: allFiles.firstOrNull { it.name.startsWith("lexicon") && it.name.endsWith(".txt") }
 
         val kokoro = OfflineTtsKokoroModelConfig(
@@ -436,7 +493,11 @@ class SherpaLocalVoiceEngine(
             ?: throw IllegalStateException("Missing .onnx model file in ${dir.name}")
         val tokensFile = allFiles.firstOrNull { it.name == "tokens.txt" }
             ?: throw IllegalStateException("Missing tokens.txt in ${dir.name}")
-        val espeakDir = dir.walkTopDown().firstOrNull { it.isDirectory && it.name == "espeak-ng-data" }
+        val dirEspeakDir = dir.walkTopDown().firstOrNull { it.isDirectory && it.name == "espeak-ng-data" }
+        val espeakDir = resolveStableEspeakDir(dirEspeakDir)
+        runCatching {
+            if (espeakDir != null) Os.setenv("ESPEAK_DATA_PATH", espeakDir.absolutePath, true)
+        }
         val lexiconFile = allFiles.firstOrNull { it.name.startsWith("lexicon") && it.name.endsWith(".txt") }
 
         val vits = OfflineTtsVitsModelConfig(
@@ -458,13 +519,57 @@ class SherpaLocalVoiceEngine(
         )
     }
 
+    /**
+     * espeak-ng stores its data directory in global native state across OfflineTts instances.
+     * Always point to a single stable directory (`files/espeak-ng-data`) so switching between
+     * Kokoro and Piper—or deleting one model—never leaves espeak-ng pointing to a missing path.
+     */
+    private fun resolveStableEspeakDir(modelEspeakDir: File?): File? {
+        if (modelEspeakDir == null || !modelEspeakDir.isDirectory) return null
+        val modelsParent = modelEspeakDir.parentFile?.parentFile ?: return modelEspeakDir
+        val stableDir = File(modelsParent.parentFile ?: modelsParent, "espeak-ng-data")
+        val sentinel = File(stableDir, "lang/gmw/en-US")
+        if (!sentinel.exists()) {
+            runCatching {
+                stableDir.mkdirs()
+                modelEspeakDir.copyRecursively(stableDir, overwrite = true)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to populate shared espeak-ng-data, falling back to model dir", err)
+                return modelEspeakDir
+            }
+        }
+        return if (sentinel.exists()) stableDir else modelEspeakDir
+    }
+
     private fun releaseLocked() {
-        runCatching { cachedTts?.release() }
-        cachedTts = null
-        loadedModelId = null
-        loadedThreads = -1
-        loadedLang = null
-        loadedProvider = null
+        synchronized(nativeLock) {
+            runCatching { cachedTts?.release() }
+            cachedTts = null
+            loadedModelId = null
+            loadedThreads = -1
+            loadedLang = null
+            loadedProvider = null
+        }
+    }
+
+    /**
+     * Safely releases the loaded engine if it belongs to [modelId] and clears its cached
+     * file-path config so deleting or reinstalling a model never leaves dangling native state.
+     */
+    suspend fun releaseIfModel(modelId: String) {
+        mutex.withLock {
+            synchronized(nativeLock) {
+                resolvedConfigCache.keys.removeAll { it.contains(modelId) }
+                if (loadedModelId == modelId) {
+                    runCatching { cachedTts?.release() }
+                    cachedTts = null
+                    loadedModelId = null
+                    loadedThreads = -1
+                    loadedLang = null
+                    loadedProvider = null
+                }
+            }
+        }
     }
 
     fun release() {

@@ -72,6 +72,12 @@ class KokoroModelManager(
     @Volatile
     private var activeJob: Job? = null
 
+    @Volatile
+    private var activeCall: okhttp3.Call? = null
+
+    @Volatile
+    private var cancelRequested: Boolean = false
+
     fun modelDirFor(modelId: String): File {
         val spec = VoiceCatalog.modelById(modelId)
         return File(modelsParent, spec.extractedDirName)
@@ -94,10 +100,12 @@ class KokoroModelManager(
     }
 
     fun selectModel(modelId: String) {
+        val normalizedId = VoiceCatalog.normalizeModelId(modelId)
         if (_state.value.stage != KokoroDownloadStage.DOWNLOADING &&
-            _state.value.stage != KokoroDownloadStage.EXTRACTING
+            _state.value.stage != KokoroDownloadStage.EXTRACTING &&
+            (_state.value.activeModelId != normalizedId || _state.value.stage == KokoroDownloadStage.ERROR)
         ) {
-            _state.value = inspectExistingState(modelId)
+            _state.value = inspectExistingState(normalizedId)
         }
     }
 
@@ -138,6 +146,7 @@ class KokoroModelManager(
             }
 
             activeJob = coroutineContext[Job]
+            cancelRequested = false
             runCatching {
                 if (archiveFile.exists()) archiveFile.delete()
 
@@ -149,7 +158,12 @@ class KokoroModelManager(
                 )
 
                 val request = Request.Builder().url(spec.downloadUrl).build()
-                httpClient.newCall(request).execute().use { response ->
+                val call = httpClient.newCall(request)
+                activeCall = call
+                call.execute().use { response ->
+                    if (cancelRequested || activeJob?.isCancelled == true) {
+                        throw CancellationException("Download cancelled")
+                    }
                     if (!response.isSuccessful) {
                         throw IOException("Download failed (HTTP ${response.code}).")
                     }
@@ -164,7 +178,7 @@ class KokoroModelManager(
                             var lastReportBytes = 0L
 
                             while (true) {
-                                if (activeJob?.isCancelled == true) {
+                                if (cancelRequested || activeJob?.isCancelled == true) {
                                     throw CancellationException("Download cancelled")
                                 }
                                 val read = input.read(buffer)
@@ -185,18 +199,25 @@ class KokoroModelManager(
                                     } else {
                                         "${String.format("%.1f", downloaded / (1024f * 1024f))} MB"
                                     }
-                                    _state.value = _state.value.copy(
-                                        activeModelId = spec.id,
-                                        stage = KokoroDownloadStage.DOWNLOADING,
-                                        downloadedBytes = downloaded,
-                                        totalBytes = totalBytes,
-                                        speedBytesPerSec = speed,
-                                        statusMessage = "Downloading ${spec.displayName} ($pct)…"
-                                    )
+                                    if (!cancelRequested) {
+                                        _state.value = _state.value.copy(
+                                            activeModelId = spec.id,
+                                            stage = KokoroDownloadStage.DOWNLOADING,
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes,
+                                            speedBytesPerSec = speed,
+                                            statusMessage = "Downloading ${spec.displayName} ($pct)…"
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                activeCall = null
+
+                if (cancelRequested || activeJob?.isCancelled == true) {
+                    throw CancellationException("Download cancelled")
                 }
 
                 _state.value = _state.value.copy(
@@ -211,7 +232,7 @@ class KokoroModelManager(
                     BZip2CompressorInputStream(bis, true).use { bzis ->
                         TarArchiveInputStream(bzis).use { tar ->
                             while (true) {
-                                if (activeJob?.isCancelled == true) {
+                                if (cancelRequested || activeJob?.isCancelled == true) {
                                     throw CancellationException("Extraction cancelled")
                                 }
                                 val entry = tar.nextEntry ?: break
@@ -245,8 +266,9 @@ class KokoroModelManager(
                 _state.value = readyState
                 modelRoot
             }.onFailure { err ->
+                activeCall = null
                 archiveFile.delete()
-                if (err is CancellationException) {
+                if (cancelRequested || err is CancellationException) {
                     _state.value = inspectExistingState(spec.id).copy(
                         statusMessage = "Download cancelled."
                     )
@@ -263,8 +285,15 @@ class KokoroModelManager(
         }
 
     fun cancelDownload() {
+        cancelRequested = true
+        runCatching { activeCall?.cancel() }
+        activeCall = null
         activeJob?.cancel()
         activeJob = null
+        val activeId = _state.value.activeModelId
+        _state.value = inspectExistingState(activeId).copy(
+            statusMessage = "Download cancelled."
+        )
     }
 
     fun deleteModel(modelId: String = _state.value.activeModelId) {
@@ -272,7 +301,42 @@ class KokoroModelManager(
         val spec = VoiceCatalog.modelById(modelId)
         File(modelsParent, spec.archiveName).delete()
         File(modelsParent, spec.extractedDirName).deleteRecursively()
-        _state.value = inspectExistingState(spec.id)
+        _state.value = inspectExistingState(_state.value.activeModelId)
+    }
+
+    /**
+     * Finds leftover model directories/archives on disk that are no longer in the curated
+     * catalog (for example old v0.19 or duplicate FP32 downloads) so users can reclaim space.
+     */
+    fun getUnusedModelEntries(): List<Pair<File, Long>> {
+        val knownNames = buildSet {
+            VoiceCatalog.downloadableModels.forEach {
+                add(it.extractedDirName)
+                add(it.archiveName)
+            }
+        }
+        return modelsParent.listFiles().orEmpty()
+            .filter { it.name !in knownNames }
+            .map { file ->
+                val bytes = if (file.isDirectory) {
+                    file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                } else {
+                    file.length()
+                }
+                file to bytes
+            }
+            .filter { it.second > 0L }
+    }
+
+    fun deleteUnusedModelEntries(): Long {
+        val entries = getUnusedModelEntries()
+        var reclaimed = 0L
+        entries.forEach { (file, bytes) ->
+            val deleted = if (file.isDirectory) file.deleteRecursively() else file.delete()
+            if (deleted) reclaimed += bytes
+        }
+        _state.value = inspectExistingState(_state.value.activeModelId)
+        return reclaimed
     }
 
     private fun isModelComplete(dir: File): Boolean {

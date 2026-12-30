@@ -19,6 +19,7 @@ import jai.novel.explainer.data.crawler.NovelSourceRegistry
 import jai.novel.explainer.data.tts.Chirp3HdVoiceEngine
 import jai.novel.explainer.data.tts.KokoroModelManager
 import jai.novel.explainer.data.tts.KokoroVoiceEngine
+import jai.novel.explainer.data.tts.RealTimeTtsStreamer
 import jai.novel.explainer.data.tts.SherpaLocalVoiceEngine
 import jai.novel.explainer.data.tts.VoiceEngine
 import jai.novel.explainer.media.PlayerController
@@ -53,6 +54,7 @@ class AppContainer(context: Context) {
         providerProvider = { preferences.settingsFlow.first().ttsProvider }
     )
     val progressStore: PreparationProgressStore = PreparationProgressStore()
+    val realTimeTtsStreamer: RealTimeTtsStreamer = RealTimeTtsStreamer(context, sherpaLocalEngine)
     val playerController: PlayerController = PlayerController(context)
     val crawlerHttpClient: CrawlerHttpClient = CrawlerHttpClient()
     val customSourceStore: CustomSourceStore = CustomSourceStore(context)

@@ -26,12 +26,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -39,6 +42,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -83,6 +87,7 @@ import jai.novel.explainer.core.prefs.ReaderSettings
 import jai.novel.explainer.core.quota.QuotaSnapshot
 import jai.novel.explainer.core.security.KeystoreSecretStore
 import jai.novel.explainer.data.tts.KokoroDownloadStage
+import jai.novel.explainer.data.tts.KokoroModelSpec
 import jai.novel.explainer.data.tts.KokoroVoiceEngine
 import jai.novel.explainer.data.tts.TtsBenchmarkResult
 import jai.novel.explainer.data.tts.VoiceCatalog
@@ -130,6 +135,8 @@ fun SettingsScreen(
     var modelInput by remember { mutableStateOf(settings.geminiModel) }
     var isPreviewing by remember { mutableStateOf(false) }
     var isPreviewingRemote by remember { mutableStateOf(false) }
+    var pendingDeleteModel by remember { mutableStateOf<KokoroModelSpec?>(null) }
+    var pendingCleanupBytes by remember { mutableStateOf<Long?>(null) }
 
     // Expandable sections so technical keys/endpoints stay tidy by default
     var expandGemini by remember { mutableStateOf(false) }
@@ -155,7 +162,9 @@ fun SettingsScreen(
     }
     // Keep KokoroModelManager synced with the saved model preference so READY vs Download never disagrees
     LaunchedEffect(settings.kokoroModelId) {
-        container.kokoroModelManager.selectModel(settings.kokoroModelId)
+        withContext(Dispatchers.IO) {
+            container.kokoroModelManager.selectModel(settings.kokoroModelId)
+        }
     }
     // Apply saved pitch to active player controller
     LaunchedEffect(settings.playbackPitch) {
@@ -388,7 +397,7 @@ fun SettingsScreen(
                         color = palette.textMuted
                     )
 
-                    if (settings.kokoroModelId.startsWith("kokoro") || VoiceCatalog.isSupertonicModel(settings.kokoroModelId)) {
+                    if (VoiceCatalog.supportsMultipleVoices(settings.kokoroModelId)) {
                         val isSupertonic = VoiceCatalog.isSupertonicModel(settings.kokoroModelId)
                         Spacer(Modifier.height(12.dp))
                         HorizontalDivider(color = palette.divider)
@@ -399,26 +408,27 @@ fun SettingsScreen(
                             color = palette.textSecondary
                         )
                         Spacer(Modifier.height(6.dp))
-                        VoiceDropdownSelector(
-                            voices = VoiceCatalog.voicesForModel(settings.kokoroModelId),
-                            selectedVoiceId = if (isSupertonic) settings.supertonicVoiceId else settings.kokoroVoiceId,
-                            onSelectVoice = { id ->
-                                scope.launch {
-                                    if (isSupertonic) container.preferences.setSupertonicVoice(id)
-                                    else container.preferences.setKokoroVoice(id)
+                        androidx.compose.runtime.key(settings.kokoroModelId) {
+                            VoiceDropdownSelector(
+                                voices = VoiceCatalog.voicesForModel(settings.kokoroModelId),
+                                selectedVoiceId = if (isSupertonic) settings.supertonicVoiceId else settings.kokoroVoiceId,
+                                onSelectVoice = { id ->
+                                    scope.launch {
+                                        if (isSupertonic) container.preferences.setSupertonicVoice(id)
+                                        else container.preferences.setKokoroVoice(id)
+                                    }
                                 }
-                            }
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "${VoiceCatalog.modelById(settings.kokoroModelId).displayName} uses a single built-in voice.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
                         )
                     }
                 }
-            }
-
-            item(key = "tts_performance_tuning") {
-                TtsPerformanceCard(
-                    container = container,
-                    settings = settings,
-                    isModelReady = kokoroState.installedModelIds.contains(settings.kokoroModelId)
-                )
             }
 
             // ================================================================
@@ -430,6 +440,13 @@ fun SettingsScreen(
 
             item(key = "offline_models_card") {
                 SectionCard(title = "Downloadable Neural Models") {
+                    var unusedModelsBytes by remember(kokoroState.installedModelIds) { mutableStateOf(0L) }
+                    LaunchedEffect(kokoroState.installedModelIds) {
+                        unusedModelsBytes = withContext(Dispatchers.IO) {
+                            container.kokoroModelManager.getUnusedModelEntries().sumOf { it.second }
+                        }
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         VoiceCatalog.downloadableModels.forEach { spec ->
                             val isSelected = settings.kokoroModelId == spec.id
@@ -446,12 +463,14 @@ fun SettingsScreen(
                                     .clickable {
                                         scope.launch {
                                             container.preferences.setKokoroModel(spec.id)
-                                            container.kokoroModelManager.selectModel(spec.id)
+                                            withContext(Dispatchers.IO) {
+                                                container.kokoroModelManager.selectModel(spec.id)
+                                            }
                                         }
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(12.dp),
+                                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -469,11 +488,58 @@ fun SettingsScreen(
                                         )
                                     }
                                     if (isInstalled) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "READY",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = palette.success
+                                            )
+                                            IconButton(
+                                                onClick = { pendingDeleteModel = spec },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "Delete ${spec.displayName}",
+                                                    tint = palette.danger,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (unusedModelsBytes > 0L) {
+                            val unusedMb = unusedModelsBytes / (1024f * 1024f)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.surfaceElevated,
+                                border = BorderStroke(1.dp, palette.divider),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "READY",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = palette.success
+                                            text = "Old unused model files",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.textPrimary
                                         )
+                                        Text(
+                                            text = String.format("%.0f MB can be freed", unusedMb),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textMuted
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { pendingCleanupBytes = unusedModelsBytes }
+                                    ) {
+                                        Text("Clean Up", color = palette.danger)
                                     }
                                 }
                             }
@@ -596,13 +662,22 @@ fun SettingsScreen(
                                             scope.launch {
                                                 val previewFile = File(context.cacheDir, "voice_preview.wav")
                                                 val engine = container.voiceEngine(VoiceEngineType.KOKORO_ON_DEVICE, settings)
+                                                val previewVoiceId = when {
+                                                    VoiceCatalog.isSupertonicModel(settings.kokoroModelId) -> settings.supertonicVoiceId
+                                                    VoiceCatalog.supportsMultipleVoices(settings.kokoroModelId) -> settings.kokoroVoiceId
+                                                    else -> null
+                                                }
                                                 val sampleText = "Rain tapped gently against the leaded window of Harrow and Sons."
-                                                engine.synthesize(sampleText, previewFile, settings.kokoroVoiceId)
+                                                engine.synthesize(sampleText, previewFile, previewVoiceId)
                                                     .onSuccess { res ->
                                                         runCatching {
                                                             MediaPlayer().apply {
                                                                 setDataSource(res.audioFile.absolutePath)
                                                                 setOnCompletionListener { it.release() }
+                                                                setOnErrorListener { mp, _, _ ->
+                                                                    mp.release()
+                                                                    true
+                                                                }
                                                                 prepare()
                                                                 start()
                                                             }
@@ -623,12 +698,7 @@ fun SettingsScreen(
                                         Text(if (isPreviewing) "Generating…" else "Preview Voice")
                                     }
                                     TextButton(
-                                        onClick = {
-                                            container.kokoroModelManager.deleteModel(settings.kokoroModelId)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Model removed.")
-                                            }
-                                        }
+                                        onClick = { pendingDeleteModel = selectedSpec }
                                     ) {
                                         Text("Remove", color = palette.danger)
                                     }
@@ -659,6 +729,14 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "tts_performance_tuning") {
+                TtsPerformanceCard(
+                    container = container,
+                    settings = settings,
+                    isModelReady = kokoroState.installedModelIds.contains(settings.kokoroModelId)
+                )
             }
 
             // ================================================================
@@ -1013,6 +1091,90 @@ fun SettingsScreen(
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
+    pendingDeleteModel?.let { spec ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteModel = null },
+            containerColor = palette.surface,
+            title = {
+                Text(
+                    text = "Delete ${spec.displayName}?",
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes ${spec.approxSizeLabel} from your device. You can download it again anytime.",
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = spec
+                        pendingDeleteModel = null
+                        scope.launch {
+                            container.sherpaLocalEngine.releaseIfModel(toDelete.id)
+                            withContext(Dispatchers.IO) {
+                                container.kokoroModelManager.deleteModel(toDelete.id)
+                            }
+                            snackbarHostState.showSnackbar("Deleted ${toDelete.displayName}.")
+                        }
+                    }
+                ) {
+                    Text("Delete", color = palette.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteModel = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
+    }
+
+    pendingCleanupBytes?.let { bytes ->
+        AlertDialog(
+            onDismissRequest = { pendingCleanupBytes = null },
+            containerColor = palette.surface,
+            title = {
+                Text(
+                    text = "Delete old unused models?",
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = String.format(
+                        "This permanently removes leftover model files and frees %.0f MB.",
+                        bytes / (1024f * 1024f)
+                    ),
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingCleanupBytes = null
+                        scope.launch {
+                            val freed = withContext(Dispatchers.IO) {
+                                container.kokoroModelManager.deleteUnusedModelEntries()
+                            }
+                            snackbarHostState.showSnackbar(
+                                String.format("Freed %.0f MB of old model files.", freed / (1024f * 1024f))
+                            )
+                        }
+                    }
+                ) {
+                    Text("Delete", color = palette.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCleanupBytes = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1230,8 +1392,8 @@ private fun TtsPerformanceCard(
 
     var isBenchmarking by remember { mutableStateOf(false) }
     var benchmarkStatus by remember { mutableStateOf<String?>(null) }
-    var benchmarkResults by remember { mutableStateOf<List<TtsBenchmarkResult>>(emptyList()) }
-    var benchmarkError by remember { mutableStateOf<String?>(null) }
+    var benchmarkResults by remember(settings.kokoroModelId) { mutableStateOf<List<TtsBenchmarkResult>>(emptyList()) }
+    var benchmarkError by remember(settings.kokoroModelId) { mutableStateOf<String?>(null) }
 
     SectionCard(title = "Performance & Thread Tuning") {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

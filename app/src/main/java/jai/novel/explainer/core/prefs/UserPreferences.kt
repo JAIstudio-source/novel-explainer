@@ -82,7 +82,7 @@ class UserPreferences(private val context: Context) {
                 ?: VoiceEngineType.KOKORO_ON_DEVICE,
             kokoroVoiceId = prefs[Keys.KOKORO_VOICE] ?: "af_heart",
             supertonicVoiceId = prefs[Keys.SUPERTONIC_VOICE] ?: "F1",
-            kokoroModelId = prefs[Keys.KOKORO_MODEL] ?: "kokoro-int8-multi-lang-v1_0",
+            kokoroModelId = jai.novel.explainer.data.tts.VoiceCatalog.normalizeModelId(prefs[Keys.KOKORO_MODEL]),
             chirpVoiceName = prefs[Keys.CHIRP_VOICE] ?: "en-US-Chirp3-HD-Aoede",
             geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-2.5-flash-lite",
             dailyGeminiCap = (prefs[Keys.DAILY_GEMINI_CAP] ?: 400).coerceIn(20, 500),

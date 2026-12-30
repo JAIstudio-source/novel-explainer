@@ -169,7 +169,11 @@ fun ReaderScreen(
     val savedPosition by container.database.readingPositionDao().observe(bookId).collectAsState(initial = null)
     val settings by container.preferences.settingsFlow.collectAsState(initial = ReaderSettings())
     val playback by container.playerController.state.collectAsState()
+    val realTimeState by container.realTimeTtsStreamer.state.collectAsState()
     val liveProgress by container.progressStore.observe(bookId).collectAsState(initial = null)
+    val useRealTimeStream = activeMode == SegmentMode.READ_ALOUD &&
+        settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE
+    val isStreamForThisBook = realTimeState.isActive && realTimeState.bookId == bookId
 
     var didRestoreBookmark by remember { mutableStateOf(false) }
     var isWaitingForNextAudio by remember { mutableStateOf(false) }
@@ -269,12 +273,29 @@ fun ReaderScreen(
             ?: segments.firstOrNull()
     }
 
-    val activeParagraphIndices = remember(activeSegment) {
-        activeSegment?.let { seg ->
-            runCatching { json.decodeFromString<List<Int>>(seg.paragraphIndicesJson) }
-                .getOrDefault(emptyList())
-                .toSet()
-        } ?: emptySet()
+    // Surface any real-time TTS errors cleanly
+    LaunchedEffect(realTimeState.error) {
+        realTimeState.error?.let { err ->
+            snackbarHostState.showSnackbar(err)
+        }
+    }
+    // Stop real-time Read Aloud stream if switching to Explain mode
+    LaunchedEffect(activeMode) {
+        if (activeMode != SegmentMode.READ_ALOUD && realTimeState.isActive) {
+            container.realTimeTtsStreamer.stop()
+        }
+    }
+
+    val activeParagraphIndices = remember(activeSegment, isStreamForThisBook, realTimeState.activeParagraphGlobalIndex) {
+        if (isStreamForThisBook && realTimeState.activeParagraphGlobalIndex >= 0) {
+            setOf(realTimeState.activeParagraphGlobalIndex)
+        } else {
+            activeSegment?.let { seg ->
+                runCatching { json.decodeFromString<List<Int>>(seg.paragraphIndicesJson) }
+                    .getOrDefault(emptyList())
+                    .toSet()
+            } ?: emptySet()
+        }
     }
 
     val listState = rememberLazyListState()
@@ -501,6 +522,24 @@ fun ReaderScreen(
         }
     }
 
+    // Auto-scroll smoothly for real-time sentence streaming too
+    LaunchedEffect(isStreamForThisBook, realTimeState.activeParagraphGlobalIndex, realTimeState.activeSentenceSpan) {
+        if (isStreamForThisBook && !autoScrollPaused && realTimeState.activeParagraphGlobalIndex >= 0) {
+            val targetIndex = paragraphs.indexOfFirst { it.globalIndex == realTimeState.activeParagraphGlobalIndex }
+            if (targetIndex >= 0) {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val targetVisible = visible.firstOrNull { it.index == targetIndex }
+                val viewportHeight = (listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset)
+                val needsScroll = targetVisible == null ||
+                    targetVisible.offset < 0 ||
+                    targetVisible.offset > (viewportHeight * 0.30f)
+                if (needsScroll) {
+                    listState.animateScrollToItem(index = targetIndex, scrollOffset = -24)
+                }
+            }
+        }
+    }
+
     val currentVisiblePage by remember(activeMode, paragraphs, segments) {
         derivedStateOf {
             val first = listState.firstVisibleItemIndex
@@ -654,18 +693,46 @@ fun ReaderScreen(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = palette.divider)
+                        val effectivePlaying = if (useRealTimeStream) (isStreamForThisBook && realTimeState.isPlaying) else playback.isPlaying
+                        val effectiveBuffering = if (useRealTimeStream) {
+                            isStreamForThisBook && realTimeState.isBuffering
+                        } else {
+                            isWaitingForNextAudio && !playback.isPlaying && (liveProgress?.isActive == true)
+                        }
+                        val effectiveHasAudio = if (useRealTimeStream) {
+                            paragraphs.isNotEmpty()
+                        } else {
+                            segments.any { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
+                        }
+                        val effectiveSpeed = if (useRealTimeStream) realTimeState.speed else playback.speed
+                        val effectiveProgress = if (useRealTimeStream) {
+                            if (isStreamForThisBook && paragraphs.isNotEmpty()) {
+                                val pIdx = paragraphs.indexOfFirst { it.globalIndex == realTimeState.activeParagraphGlobalIndex }.coerceAtLeast(0)
+                                pIdx.toFloat() / paragraphs.size.toFloat()
+                            } else 0f
+                        } else if (playback.durationMs > 0L) {
+                            playback.positionMs.toFloat() / playback.durationMs
+                        } else 0f
+
                         SlimPlayerBar(
-                            isPlaying = playback.isPlaying,
-                            isBuffering = isWaitingForNextAudio && !playback.isPlaying && (liveProgress?.isActive == true),
-                            hasAudio = segments.any { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() },
-                            speed = playback.speed,
-                            progress = if (playback.durationMs > 0L) {
-                                playback.positionMs.toFloat() / playback.durationMs
-                            } else 0f,
-                            onRewind5s = { container.playerController.seekBy(-5_000L) },
-                            onForward5s = { container.playerController.seekBy(5_000L) },
+                            isPlaying = effectivePlaying,
+                            isBuffering = effectiveBuffering,
+                            hasAudio = effectiveHasAudio,
+                            speed = effectiveSpeed,
+                            progress = effectiveProgress,
+                            onRewind5s = {
+                                if (useRealTimeStream) container.realTimeTtsStreamer.previousParagraph()
+                                else container.playerController.seekBy(-5_000L)
+                            },
+                            onForward5s = {
+                                if (useRealTimeStream) container.realTimeTtsStreamer.nextParagraph()
+                                else container.playerController.seekBy(5_000L)
+                            },
                             onPrevious = {
-                                if (!playback.isPlaying && activeSegment != null) {
+                                if (useRealTimeStream) {
+                                    container.realTimeTtsStreamer.previousParagraph()
+                                    autoScrollPaused = false
+                                } else if (!playback.isPlaying && activeSegment != null) {
                                     val idx = segments.indexOfFirst { it.id == activeSegment.id }
                                     if (idx > 0) selectedSegmentId = segments[idx - 1].id
                                     autoScrollPaused = false
@@ -675,41 +742,55 @@ fun ReaderScreen(
                             },
                             onPlayPause = {
                                 showAudioControls = true
-                                val readySegments = segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
-                                if (readySegments.isEmpty()) {
-                                    val needsOnDeviceModel = settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
-                                        container.kokoroModelManager.getInstalledModelIds().isEmpty()
+                                if (useRealTimeStream) {
+                                    val needsOnDeviceModel = container.kokoroModelManager.getInstalledModelIds().isEmpty()
                                     if (needsOnDeviceModel) {
                                         showVoiceDownloadDialog = true
+                                    } else if (isStreamForThisBook) {
+                                        container.realTimeTtsStreamer.togglePlayPause()
                                     } else {
-                                        isWaitingForNextAudio = true
-                                        if (activeMode == SegmentMode.READ_ALOUD) {
-                                            PreparationScheduler.enqueueReadAloudVoiceover(
-                                                context = context,
-                                                bookId = bookId,
-                                                startPage = currentVisiblePage
-                                            )
+                                        container.playerController.pause()
+                                        autoScrollPaused = false
+                                        val startIdx = listState.firstVisibleItemIndex.coerceIn(0, (paragraphs.size - 1).coerceAtLeast(0))
+                                        container.realTimeTtsStreamer.start(
+                                            bookId = bookId,
+                                            paragraphs = paragraphs,
+                                            startListIndex = startIdx,
+                                            speed = settings.playbackSpeed
+                                        )
+                                    }
+                                } else {
+                                    val readySegments = segments.filter { it.status == SegmentStatus.AUDIO_READY && !it.audioPath.isNullOrBlank() }
+                                    if (readySegments.isEmpty()) {
+                                        val needsOnDeviceModel = settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
+                                            container.kokoroModelManager.getInstalledModelIds().isEmpty()
+                                        if (needsOnDeviceModel) {
+                                            showVoiceDownloadDialog = true
                                         } else {
+                                            isWaitingForNextAudio = true
                                             PreparationScheduler.enqueueBookPreparation(context, bookId)
                                         }
+                                    } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
+                                        val resumeMs = if (savedPosition?.currentSegmentId == activeSegment?.id) {
+                                            savedPosition?.audioPositionMs ?: 0L
+                                        } else 0L
+                                        container.playerController.loadQueueAndPlay(
+                                            bookTitle = book?.title ?: "Novel",
+                                            segments = readySegments,
+                                            startSegmentId = activeSegment?.id,
+                                            speed = settings.playbackSpeed,
+                                            startPositionMs = resumeMs
+                                        )
+                                    } else {
+                                        container.playerController.togglePlayPause()
                                     }
-                                } else if (playback.activeSegmentId !in readySegments.map { it.id }) {
-                                    val resumeMs = if (savedPosition?.currentSegmentId == activeSegment?.id) {
-                                        savedPosition?.audioPositionMs ?: 0L
-                                    } else 0L
-                                    container.playerController.loadQueueAndPlay(
-                                        bookTitle = book?.title ?: "Novel",
-                                        segments = readySegments,
-                                        startSegmentId = activeSegment?.id,
-                                        speed = settings.playbackSpeed,
-                                        startPositionMs = resumeMs
-                                    )
-                                } else {
-                                    container.playerController.togglePlayPause()
                                 }
                             },
                             onNext = {
-                                if (!playback.isPlaying && activeSegment != null) {
+                                if (useRealTimeStream) {
+                                    container.realTimeTtsStreamer.nextParagraph()
+                                    autoScrollPaused = false
+                                } else if (!playback.isPlaying && activeSegment != null) {
                                     val idx = segments.indexOfFirst { it.id == activeSegment.id }
                                     if (idx in 0 until segments.lastIndex) selectedSegmentId = segments[idx + 1].id
                                     autoScrollPaused = false
@@ -718,7 +799,11 @@ fun ReaderScreen(
                                 }
                             },
                             onSelectSpeed = { newSpeed ->
-                                container.playerController.setSpeed(newSpeed)
+                                if (useRealTimeStream) {
+                                    container.realTimeTtsStreamer.setSpeed(newSpeed)
+                                } else {
+                                    container.playerController.setSpeed(newSpeed)
+                                }
                                 scope.launch { container.preferences.setPlaybackSpeed(newSpeed) }
                             }
                         )
@@ -793,24 +878,33 @@ fun ReaderScreen(
                         ReaderBottomAction(
                             icon = Icons.Outlined.Headphones,
                             label = "Audio",
-                            active = showAudioControls || playback.isPlaying,
+                            active = showAudioControls || playback.isPlaying || (isStreamForThisBook && realTimeState.isPlaying),
                             onClick = {
                                 val opening = !showAudioControls
                                 showAudioControls = opening
-                                if (opening && readySegments.isEmpty() && liveProgress?.isActive != true) {
-                                    val needsOnDeviceModel = settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
-                                        container.kokoroModelManager.getInstalledModelIds().isEmpty()
-                                    if (needsOnDeviceModel) {
-                                        showVoiceDownloadDialog = true
-                                    } else {
-                                        isWaitingForNextAudio = true
-                                        if (activeMode == SegmentMode.READ_ALOUD) {
-                                            PreparationScheduler.enqueueReadAloudVoiceover(
-                                                context = context,
+                                if (opening) {
+                                    if (useRealTimeStream) {
+                                        val needsOnDeviceModel = container.kokoroModelManager.getInstalledModelIds().isEmpty()
+                                        if (needsOnDeviceModel) {
+                                            showVoiceDownloadDialog = true
+                                        } else if (!isStreamForThisBook && paragraphs.isNotEmpty()) {
+                                            container.playerController.pause()
+                                            autoScrollPaused = false
+                                            val startIdx = listState.firstVisibleItemIndex.coerceIn(0, paragraphs.lastIndex)
+                                            container.realTimeTtsStreamer.start(
                                                 bookId = bookId,
-                                                startPage = currentVisiblePage
+                                                paragraphs = paragraphs,
+                                                startListIndex = startIdx,
+                                                speed = settings.playbackSpeed
                                             )
+                                        }
+                                    } else if (readySegments.isEmpty() && liveProgress?.isActive != true) {
+                                        val needsOnDeviceModel = settings.voiceEngineType == jai.novel.explainer.core.database.VoiceEngineType.KOKORO_ON_DEVICE &&
+                                            container.kokoroModelManager.getInstalledModelIds().isEmpty()
+                                        if (needsOnDeviceModel) {
+                                            showVoiceDownloadDialog = true
                                         } else {
+                                            isWaitingForNextAudio = true
                                             PreparationScheduler.enqueueBookPreparation(context, bookId)
                                         }
                                     }
@@ -1034,11 +1128,15 @@ fun ReaderScreen(
                     val isActive = paragraph.globalIndex in activeParagraphIndices
                     val linkedSegment = segmentByParagraph[paragraph.globalIndex]
                     val activeSentenceSpan = if (activeMode == SegmentMode.READ_ALOUD && isActive) {
-                        SentenceSplitter.activeSentenceAt(
-                            paragraph = paragraph.text,
-                            positionMs = playback.positionMs,
-                            durationMs = playback.durationMs
-                        )
+                        if (isStreamForThisBook && paragraph.globalIndex == realTimeState.activeParagraphGlobalIndex) {
+                            realTimeState.activeSentenceSpan
+                        } else {
+                            SentenceSplitter.activeSentenceAt(
+                                paragraph = paragraph.text,
+                                positionMs = playback.positionMs,
+                                durationMs = playback.durationMs
+                            )
+                        }
                     } else null
 
                     val isHiddenBoilerplate = TextCleaner.isBoilerplateParagraph(paragraph.text) ||
@@ -1457,14 +1555,17 @@ fun ReaderScreen(
             onDismiss = { showVoiceDownloadDialog = false },
             onModelReady = { _ ->
                 showVoiceDownloadDialog = false
-                isWaitingForNextAudio = true
-                if (activeMode == SegmentMode.READ_ALOUD) {
-                    PreparationScheduler.enqueueReadAloudVoiceover(
-                        context = context,
+                if (useRealTimeStream && paragraphs.isNotEmpty()) {
+                    autoScrollPaused = false
+                    val startIdx = listState.firstVisibleItemIndex.coerceIn(0, paragraphs.lastIndex)
+                    container.realTimeTtsStreamer.start(
                         bookId = bookId,
-                        startPage = currentVisiblePage
+                        paragraphs = paragraphs,
+                        startListIndex = startIdx,
+                        speed = settings.playbackSpeed
                     )
                 } else {
+                    isWaitingForNextAudio = true
                     PreparationScheduler.enqueueBookPreparation(context, bookId)
                 }
             }
@@ -1539,48 +1640,57 @@ fun ReaderScreen(
                     }
                 }
 
-                // Quick voice picker shortcut
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val isSupertonic = jai.novel.explainer.data.tts.VoiceCatalog.isSupertonicModel(settings.kokoroModelId)
-                    val availableVoices = jai.novel.explainer.data.tts.VoiceCatalog.voicesForModel(settings.kokoroModelId)
-                    val activeVoiceId = if (isSupertonic) settings.supertonicVoiceId else settings.kokoroVoiceId
-                    Text(
-                        text = if (isSupertonic) "Narrator voice (Supertonic 3)" else "Narrator voice (Kokoro)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textSecondary
-                    )
-                    LazyColumn(modifier = Modifier.height(180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        itemsIndexed(availableVoices, key = { _, v -> v.id }) { _, voice ->
-                            val selected = activeVoiceId.equals(voice.id, ignoreCase = true)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) palette.accentSoft else Color.Transparent)
-                                    .clickable {
-                                        scope.launch {
-                                            if (isSupertonic) container.preferences.setSupertonicVoice(voice.id)
-                                            else container.preferences.setKokoroVoice(voice.id)
+                // Quick voice picker shortcut (only for models with multiple voices)
+                val supportsMultiVoice = jai.novel.explainer.data.tts.VoiceCatalog.supportsMultipleVoices(settings.kokoroModelId)
+                if (supportsMultiVoice) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val isSupertonic = jai.novel.explainer.data.tts.VoiceCatalog.isSupertonicModel(settings.kokoroModelId)
+                        val availableVoices = jai.novel.explainer.data.tts.VoiceCatalog.voicesForModel(settings.kokoroModelId)
+                        val activeVoiceId = if (isSupertonic) settings.supertonicVoiceId else settings.kokoroVoiceId
+                        Text(
+                            text = if (isSupertonic) "Narrator voice (Supertonic 3)" else "Narrator voice (Kokoro)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary
+                        )
+                        LazyColumn(modifier = Modifier.height(180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            itemsIndexed(availableVoices, key = { _, v -> v.id }) { _, voice ->
+                                val selected = activeVoiceId.equals(voice.id, ignoreCase = true)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) palette.accentSoft else Color.Transparent)
+                                        .clickable {
+                                            scope.launch {
+                                                if (isSupertonic) container.preferences.setSupertonicVoice(voice.id)
+                                                else container.preferences.setKokoroVoice(voice.id)
+                                            }
                                         }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${voice.displayName} (${voice.accent} • ${voice.gender})",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    ),
-                                    color = if (selected) palette.accent else palette.textPrimary
-                                )
-                                Text(
-                                    text = voice.style,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.textMuted
-                                )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${voice.displayName} (${voice.accent} • ${voice.gender})",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (selected) palette.accent else palette.textPrimary
+                                    )
+                                    Text(
+                                        text = voice.style,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.textMuted
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    Text(
+                        text = "${jai.novel.explainer.data.tts.VoiceCatalog.modelById(settings.kokoroModelId).displayName} uses a single fixed voice.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -2622,17 +2732,17 @@ private fun VoiceModelDownloadDialog(
                         Triple(
                             VoiceCatalog.SUPERTONIC_V3_MODEL_ID,
                             "Supertonic 3 INT8 (~150 MB)",
-                            "Fastest natural voice on phone • 10 expressive voices"
+                            "Fastest on phone • 10 expressive voices"
                         ),
                         Triple(
                             VoiceCatalog.DEFAULT_KOKORO_MODEL_ID,
                             "Kokoro v1.0 INT8 (~132 MB)",
-                            "Rich prosody • 53 voices incl. Heart • heavier on CPU"
+                            "Best quality • 53 voices incl. Heart"
                         ),
                         Triple(
-                            "vits-piper-en_US-amy-medium",
+                            VoiceCatalog.PIPER_AMY_MODEL_ID,
                             "Piper Amy (~65 MB)",
-                            "Lightest fallback • slightly robotic"
+                            "Low-end devices • single lightweight voice"
                         )
                     )
                     options.forEach { (id, title, subtitle) ->

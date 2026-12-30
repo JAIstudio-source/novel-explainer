@@ -23,18 +23,23 @@ data class KokoroModelSpec(
 
 object VoiceCatalog {
     const val DEFAULT_KOKORO_MODEL_ID = "kokoro-int8-multi-lang-v1_0"
-    const val KOKORO_V1_FP32_MODEL_ID = "kokoro-multi-lang-v1_0"
     const val SUPERTONIC_V3_MODEL_ID = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
-    const val LEGACY_KOKORO_V019_ID = "kokoro-en-v0_19"
+    const val PIPER_AMY_MODEL_ID = "vits-piper-en_US-amy-medium"
+
+    // Legacy IDs removed from the catalog; kept here only for migrating saved preferences cleanly.
+    private val legacyKokoroIds = setOf("kokoro-en-v0_19", "kokoro-multi-lang-v1_0")
 
     /**
-     * Downloadable neural TTS models managed inside the app.
+     * Curated 3 winning on-device neural TTS models:
+     * 1. Supertonic 3 INT8 — fastest high-quality mobile CPU narration
+     * 2. Kokoro v1.0 INT8 — highest storytelling quality & 53 voices
+     * 3. Piper Amy — lightweight fallback for low-end devices
      */
     val downloadableModels: List<KokoroModelSpec> = listOf(
         KokoroModelSpec(
             id = SUPERTONIC_V3_MODEL_ID,
-            displayName = "Supertonic 3 INT8 (Fastest Quality)",
-            description = "Purpose-built for fast mobile CPU • 10 expressive voices • 31 langs",
+            displayName = "Supertonic 3 INT8 (Fastest)",
+            description = "Best speed on phone • 10 expressive voices • 31 langs",
             approxSizeLabel = "~150 MB",
             archiveName = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
             extractedDirName = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
@@ -43,7 +48,7 @@ object VoiceCatalog {
         ),
         KokoroModelSpec(
             id = DEFAULT_KOKORO_MODEL_ID,
-            displayName = "Kokoro v1.0 INT8",
+            displayName = "Kokoro v1.0 INT8 (Best Quality)",
             description = "Rich fiction prosody • 53 voices incl. Heart • compact INT8",
             approxSizeLabel = "~132 MB",
             archiveName = "kokoro-int8-multi-lang-v1_0.tar.bz2",
@@ -52,29 +57,9 @@ object VoiceCatalog {
             speakersCount = 53
         ),
         KokoroModelSpec(
-            id = KOKORO_V1_FP32_MODEL_ID,
-            displayName = "Kokoro v1.0 FP32 (Full Precision)",
-            description = "Unquantized ARM64 NEON • often faster than INT8 on Snapdragon",
-            approxSizeLabel = "~350 MB",
-            archiveName = "kokoro-multi-lang-v1_0.tar.bz2",
-            extractedDirName = "kokoro-multi-lang-v1_0",
-            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",
-            speakersCount = 53
-        ),
-        KokoroModelSpec(
-            id = LEGACY_KOKORO_V019_ID,
-            displayName = "Kokoro English v0.19 (Legacy)",
-            description = "Older FP32 release • 11 US/UK English speakers",
-            approxSizeLabel = "~300 MB",
-            archiveName = "kokoro-en-v0_19.tar.bz2",
-            extractedDirName = "kokoro-en-v0_19",
-            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
-            speakersCount = 11
-        ),
-        KokoroModelSpec(
-            id = "vits-piper-en_US-amy-medium",
-            displayName = "Piper Amy (Fast & Light)",
-            description = "Lightweight US English neural voice • ultra fast on low-end phones",
+            id = PIPER_AMY_MODEL_ID,
+            displayName = "Piper Amy (Low-End Devices)",
+            description = "Ultra-light US English single voice • runs smoothly on older phones",
             approxSizeLabel = "~65 MB",
             archiveName = "vits-piper-en_US-amy-medium.tar.bz2",
             extractedDirName = "vits-piper-en_US-amy-medium",
@@ -139,9 +124,19 @@ object VoiceCatalog {
     fun isSupertonicModel(modelId: String?): Boolean =
         modelId?.contains("supertonic", ignoreCase = true) == true
 
+    fun supportsMultipleVoices(modelId: String?): Boolean =
+        modelById(modelId).speakersCount > 1
+
+    fun normalizeModelId(modelId: String?): String {
+        if (modelId == null) return DEFAULT_KOKORO_MODEL_ID
+        if (modelId in legacyKokoroIds) return DEFAULT_KOKORO_MODEL_ID
+        return downloadableModels.firstOrNull { it.id == modelId }?.id ?: DEFAULT_KOKORO_MODEL_ID
+    }
+
     fun voicesForModel(modelId: String?): List<VoiceOption> = when {
         isSupertonicModel(modelId) -> supertonicVoices
-        else -> kokoroVoices
+        supportsMultipleVoices(modelId) -> kokoroVoices
+        else -> emptyList()
     }
 
     fun supertonicSpeakerId(voiceId: String?): Int {
@@ -152,14 +147,12 @@ object VoiceCatalog {
         return supertonicVoices.firstOrNull { it.id.equals(voiceId, ignoreCase = true) } ?: supertonicVoices.first()
     }
 
-    fun kokoroSpeakerId(voiceId: String?, modelId: String = DEFAULT_KOKORO_MODEL_ID): Int {
-        val isV019 = modelId == LEGACY_KOKORO_V019_ID
+    fun kokoroSpeakerId(voiceId: String?): Int {
         if (voiceId == null || voiceId == "af") {
-            return if (isV019) 0 else kokoroVoices.first().speakerId
+            return kokoroVoices.first().speakerId
         }
-        val option = kokoroVoices.firstOrNull { it.id == voiceId }
-            ?: return if (isV019) 0 else kokoroVoices.first().speakerId
-        return if (isV019) option.v019SpeakerId else option.speakerId
+        return kokoroVoices.firstOrNull { it.id == voiceId }?.speakerId
+            ?: kokoroVoices.first().speakerId
     }
 
     fun kokoroVoiceById(voiceId: String?): VoiceOption {
@@ -168,7 +161,8 @@ object VoiceCatalog {
     }
 
     fun modelById(id: String?): KokoroModelSpec {
-        return downloadableModels.firstOrNull { it.id == id } ?: downloadableModels.first()
+        val normalized = if (id in legacyKokoroIds) DEFAULT_KOKORO_MODEL_ID else id
+        return downloadableModels.firstOrNull { it.id == normalized } ?: downloadableModels.first()
     }
 
     /**

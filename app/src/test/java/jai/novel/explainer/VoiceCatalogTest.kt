@@ -2,10 +2,24 @@ package jai.novel.explainer
 
 import jai.novel.explainer.data.tts.VoiceCatalog
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCatalogTest {
+
+    @Test
+    fun hasThreeWinningModelsOnly() {
+        val ids = VoiceCatalog.downloadableModels.map { it.id }
+        assertEquals(
+            listOf(
+                VoiceCatalog.SUPERTONIC_V3_MODEL_ID,
+                VoiceCatalog.DEFAULT_KOKORO_MODEL_ID,
+                VoiceCatalog.PIPER_AMY_MODEL_ID
+            ),
+            ids
+        )
+    }
 
     @Test
     fun hasUniqueKokoroV1SpeakerIds() {
@@ -16,8 +30,8 @@ class VoiceCatalogTest {
     }
 
     @Test
-    fun resolvesV1AndLegacyV019SpeakerIds() {
-        // Kokoro v1.0 INT8 (default)
+    fun resolvesKokoroAndSupertonicSpeakers() {
+        // Kokoro v1.0 INT8
         assertEquals(3, VoiceCatalog.kokoroSpeakerId("af_heart"))
         assertEquals(2, VoiceCatalog.kokoroSpeakerId("af_bella"))
         assertEquals(16, VoiceCatalog.kokoroSpeakerId("am_michael"))
@@ -26,14 +40,23 @@ class VoiceCatalogTest {
         assertEquals(3, VoiceCatalog.kokoroSpeakerId("af"))
         assertEquals(3, VoiceCatalog.kokoroSpeakerId("unknown_voice"))
 
-        // Legacy Kokoro v0.19
-        assertEquals(1, VoiceCatalog.kokoroSpeakerId("af_heart", VoiceCatalog.LEGACY_KOKORO_V019_ID))
-        assertEquals(6, VoiceCatalog.kokoroSpeakerId("am_michael", VoiceCatalog.LEGACY_KOKORO_V019_ID))
-        assertEquals(7, VoiceCatalog.kokoroSpeakerId("bf_emma", VoiceCatalog.LEGACY_KOKORO_V019_ID))
-        assertEquals(0, VoiceCatalog.kokoroSpeakerId("af", VoiceCatalog.LEGACY_KOKORO_V019_ID))
-        assertEquals(0, VoiceCatalog.kokoroSpeakerId("unknown_voice", VoiceCatalog.LEGACY_KOKORO_V019_ID))
+        // Supertonic 3
+        assertTrue(VoiceCatalog.isSupertonicModel(VoiceCatalog.SUPERTONIC_V3_MODEL_ID))
+        assertEquals(10, VoiceCatalog.supertonicVoices.size)
+        assertEquals(0, VoiceCatalog.supertonicSpeakerId("F1"))
+        assertEquals(5, VoiceCatalog.supertonicSpeakerId("M1"))
+        assertEquals(9, VoiceCatalog.supertonicSpeakerId("M5"))
+    }
 
-        assertTrue(VoiceCatalog.downloadableModels.size >= 3)
+    @Test
+    fun gatesMultiVoiceSelectionAndMigratesLegacyIds() {
+        assertTrue(VoiceCatalog.supportsMultipleVoices(VoiceCatalog.SUPERTONIC_V3_MODEL_ID))
+        assertTrue(VoiceCatalog.supportsMultipleVoices(VoiceCatalog.DEFAULT_KOKORO_MODEL_ID))
+        assertFalse(VoiceCatalog.supportsMultipleVoices(VoiceCatalog.PIPER_AMY_MODEL_ID))
+        assertTrue(VoiceCatalog.voicesForModel(VoiceCatalog.PIPER_AMY_MODEL_ID).isEmpty())
+
+        assertEquals(VoiceCatalog.DEFAULT_KOKORO_MODEL_ID, VoiceCatalog.normalizeModelId("kokoro-en-v0_19"))
+        assertEquals(VoiceCatalog.DEFAULT_KOKORO_MODEL_ID, VoiceCatalog.normalizeModelId("kokoro-multi-lang-v1_0"))
     }
 
     @Test
@@ -42,16 +65,5 @@ class VoiceCatalogTest {
         assertEquals("en-us", VoiceCatalog.kokoroLangForVoice("am_michael"))
         assertEquals("en-gb", VoiceCatalog.kokoroLangForVoice("bf_emma"))
         assertEquals("en-gb", VoiceCatalog.kokoroLangForVoice("bm_george"))
-    }
-
-    @Test
-    fun resolvesSupertonicVoicesAndModels() {
-        assertTrue(VoiceCatalog.isSupertonicModel(VoiceCatalog.SUPERTONIC_V3_MODEL_ID))
-        assertEquals(10, VoiceCatalog.supertonicVoices.size)
-        assertEquals(0, VoiceCatalog.supertonicSpeakerId("F1"))
-        assertEquals(5, VoiceCatalog.supertonicSpeakerId("M1"))
-        assertEquals(9, VoiceCatalog.supertonicSpeakerId("M5"))
-        assertEquals(10, VoiceCatalog.voicesForModel(VoiceCatalog.SUPERTONIC_V3_MODEL_ID).size)
-        assertTrue(VoiceCatalog.downloadableModels.any { it.id == VoiceCatalog.KOKORO_V1_FP32_MODEL_ID })
     }
 }
